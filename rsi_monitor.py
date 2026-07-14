@@ -22,6 +22,7 @@ import yfinance as yf
 
 # ---- Config ----
 TICKERS_FILE = "tickers.txt"
+HOLDINGS_FILE = "holdings.txt"
 RSI_PERIOD = 14
 OVERBOUGHT = 65
 OVERSOLD = 35
@@ -32,6 +33,8 @@ BATCH_PAUSE_SEC = 2    # polite pause between batches to avoid rate limiting
 
 def load_tickers(path: str) -> list[str]:
     tickers = []
+    if not os.path.exists(path):
+        return tickers
     with open(path, "r") as f:
         for line in f:
             line = line.strip()
@@ -123,47 +126,70 @@ def send_telegram_message(text: str):
             print(f"Telegram send failed: {resp.status_code} {resp.text}", file=sys.stderr)
 
 
-def build_message(rsi_values: dict[str, float]) -> str:
+def _breach_lines(rsi_subset: dict[str, float]) -> list[str]:
     overbought = sorted(
-        [(t, r) for t, r in rsi_values.items() if r > OVERBOUGHT],
+        [(t, r) for t, r in rsi_subset.items() if r > OVERBOUGHT],
         key=lambda x: -x[1],
     )
     oversold = sorted(
-        [(t, r) for t, r in rsi_values.items() if r < OVERSOLD],
+        [(t, r) for t, r in rsi_subset.items() if r < OVERSOLD],
         key=lambda x: x[1],
     )
+    lines = []
+    if overbought:
+        lines.append(f"  Overbought (RSI > {OVERBOUGHT}):")
+        for t, r in overbought:
+            lines.append(f"    {t}: {r}")
+    if oversold:
+        lines.append(f"  Oversold (RSI < {OVERSOLD}):")
+        for t, r in oversold:
+            lines.append(f"    {t}: {r}")
+    return lines
+
+
+def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str:
+    holding_values = {t: r for t, r in rsi_values.items() if t in holdings}
+    watchlist_values = {t: r for t, r in rsi_values.items() if t not in holdings}
+
+    holding_lines = _breach_lines(holding_values)
+    watchlist_lines = _breach_lines(watchlist_values)
 
     lines = ["*Daily RSI(14) Monitor*\n"]
 
-    if not overbought and not oversold:
+    if not holding_lines and not watchlist_lines:
         lines.append("No stocks crossed the RSI thresholds today.")
     else:
-        if overbought:
-            lines.append(f"*Overbought (RSI > {OVERBOUGHT}):*")
-            for t, r in overbought:
-                lines.append(f"  {t}: {r}")
+        if holding_lines:
+            lines.append("*📌 Holdings:*")
+            lines.extend(holding_lines)
             lines.append("")
-        if oversold:
-            lines.append(f"*Oversold (RSI < {OVERSOLD}):*")
-            for t, r in oversold:
-                lines.append(f"  {t}: {r}")
+        if watchlist_lines:
+            lines.append("*👀 Watchlist:*")
+            lines.extend(watchlist_lines)
 
-    lines.append(f"\nChecked {len(rsi_values)} of {len(rsi_values)} tickers.")
+    lines.append(f"\nChecked {len(rsi_values)} tickers "
+                 f"({len(holding_values)} holdings, {len(watchlist_values)} watchlist-only).")
     return "\n".join(lines)
 
 
 def main():
-    tickers = load_tickers(TICKERS_FILE)
-    print(f"Loaded {len(tickers)} tickers.")
+    watchlist = load_tickers(TICKERS_FILE)
+    holdings = load_tickers(HOLDINGS_FILE)
+    holdings_set = set(holdings)
 
-    rsi_values = get_all_rsi(tickers)
+    # Union, de-duplicated, preserving order (holdings first so they're not skipped)
+    all_tickers = list(dict.fromkeys(holdings + watchlist))
+    print(f"Loaded {len(watchlist)} watchlist tickers and {len(holdings)} holdings "
+          f"({len(all_tickers)} unique total).")
+
+    rsi_values = get_all_rsi(all_tickers)
     print(f"Computed RSI for {len(rsi_values)} tickers.")
 
-    failed = set(tickers) - set(rsi_values.keys())
+    failed = set(all_tickers) - set(rsi_values.keys())
     if failed:
         print(f"Failed/skipped tickers: {sorted(failed)}", file=sys.stderr)
 
-    message = build_message(rsi_values)
+    message = build_message(rsi_values, holdings_set)
     send_telegram_message(message)
     print("Done.")
 
