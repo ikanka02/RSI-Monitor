@@ -1,0 +1,7 @@
+# Stocks you actually own (drives the "Holdings" section of the alert).
+
+PEP
+NATCOPHARM.NS
+DMART.NS
+ITC.NS
+TATAELXSI.NS
