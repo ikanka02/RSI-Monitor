@@ -126,24 +126,25 @@ def send_telegram_message(text: str):
             print(f"Telegram send failed: {resp.status_code} {resp.text}", file=sys.stderr)
 
 
-def _breach_lines(rsi_subset: dict[str, float]) -> list[str]:
+def _overbought_lines(rsi_subset: dict[str, float]) -> list[str]:
     overbought = sorted(
         [(t, r) for t, r in rsi_subset.items() if r > OVERBOUGHT],
         key=lambda x: -x[1],
     )
+    lines = []
+    for t, r in overbought:
+        lines.append(f"    {t}: {r}")
+    return lines
+
+
+def _oversold_lines(rsi_subset: dict[str, float]) -> list[str]:
     oversold = sorted(
         [(t, r) for t, r in rsi_subset.items() if r < OVERSOLD],
         key=lambda x: x[1],
     )
     lines = []
-    if overbought:
-        lines.append(f"  Overbought (RSI > {OVERBOUGHT}):")
-        for t, r in overbought:
-            lines.append(f"    {t}: {r}")
-    if oversold:
-        lines.append(f"  Oversold (RSI < {OVERSOLD}):")
-        for t, r in oversold:
-            lines.append(f"    {t}: {r}")
+    for t, r in oversold:
+        lines.append(f"    {t}: {r}")
     return lines
 
 
@@ -151,21 +152,23 @@ def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str:
     holding_values = {t: r for t, r in rsi_values.items() if t in holdings}
     watchlist_values = {t: r for t, r in rsi_values.items() if t not in holdings}
 
-    holding_lines = _breach_lines(holding_values)
-    watchlist_lines = _breach_lines(watchlist_values)
+    # Holdings: only care about SELL signal (overbought, RSI > 65)
+    sell_lines = _overbought_lines(holding_values)
+    # Watchlist: only care about BUY signal (oversold, RSI < 35)
+    buy_lines = _oversold_lines(watchlist_values)
 
     lines = ["*Daily RSI(14) Monitor*\n"]
 
-    if not holding_lines and not watchlist_lines:
-        lines.append("No stocks crossed the RSI thresholds today.")
+    if not sell_lines and not buy_lines:
+        lines.append("No sell signals on holdings, no buy signals on watchlist today.")
     else:
-        if holding_lines:
-            lines.append("*📌 Holdings:*")
-            lines.extend(holding_lines)
+        if sell_lines:
+            lines.append(f"*📌 Holdings — SELL signal (RSI > {OVERBOUGHT}):*")
+            lines.extend(sell_lines)
             lines.append("")
-        if watchlist_lines:
-            lines.append("*👀 Watchlist:*")
-            lines.extend(watchlist_lines)
+        if buy_lines:
+            lines.append(f"*👀 Watchlist — BUY signal (RSI < {OVERSOLD}):*")
+            lines.extend(buy_lines)
 
     lines.append(f"\nChecked {len(rsi_values)} tickers "
                  f"({len(holding_values)} holdings, {len(watchlist_values)} watchlist-only).")
