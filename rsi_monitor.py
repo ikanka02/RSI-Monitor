@@ -148,7 +148,8 @@ def _oversold_lines(rsi_subset: dict[str, float]) -> list[str]:
     return lines
 
 
-def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str:
+def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str | None:
+    """Returns None if there's nothing to report (caller should skip sending)."""
     holding_values = {t: r for t, r in rsi_values.items() if t in holdings}
     watchlist_values = {t: r for t, r in rsi_values.items() if t not in holdings}
 
@@ -157,18 +158,17 @@ def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str:
     # Watchlist: only care about BUY signal (oversold, RSI < 35)
     buy_lines = _oversold_lines(watchlist_values)
 
-    lines = ["*Daily RSI(14) Monitor*\n"]
-
     if not sell_lines and not buy_lines:
-        lines.append("No sell signals on holdings, no buy signals on watchlist today.")
-    else:
-        if sell_lines:
-            lines.append(f"*📌 Holdings — SELL signal (RSI > {OVERBOUGHT}):*")
-            lines.extend(sell_lines)
-            lines.append("")
-        if buy_lines:
-            lines.append(f"*👀 Watchlist — BUY signal (RSI < {OVERSOLD}):*")
-            lines.extend(buy_lines)
+        return None
+
+    lines = ["*Daily RSI(14) Monitor*\n"]
+    if sell_lines:
+        lines.append(f"*📌 Holdings — SELL signal (RSI > {OVERBOUGHT}):*")
+        lines.extend(sell_lines)
+        lines.append("")
+    if buy_lines:
+        lines.append(f"*👀 Watchlist — BUY signal (RSI < {OVERSOLD}):*")
+        lines.extend(buy_lines)
 
     lines.append(f"\nChecked {len(rsi_values)} tickers "
                  f"({len(holding_values)} holdings, {len(watchlist_values)} watchlist-only).")
@@ -193,7 +193,10 @@ def main():
         print(f"Failed/skipped tickers: {sorted(failed)}", file=sys.stderr)
 
     message = build_message(rsi_values, holdings_set)
-    send_telegram_message(message)
+    if message is None:
+        print("No sell signals on holdings, no buy signals on watchlist - not sending a message.")
+    else:
+        send_telegram_message(message)
     print("Done.")
 
 
