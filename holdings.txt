@@ -5,3 +5,10 @@ NATCOPHARM.NS
 DMART.NS
 ITC.NS
 TATAELXSI.NS
+
+# --- Crypto ---
+# Note: WLD-USD and HYPE-USD are newer/smaller listings - verify yfinance
+# has data for these after the first test run; drop if they fail.
+BTC-USD
+ETH-USD
+SOL-USD
