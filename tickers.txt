@@ -1,21 +1,94 @@
-# One ticker per line. Lines starting with # are ignored.
-#
-# US stocks: use the plain ticker (e.g. AAPL, MSFT, TSLA)
-# NSE (India) stocks: append .NS (e.g. RELIANCE.NS, TCS.NS, INFY.NS)
-# BSE (India) stocks: append .BO (e.g. RELIANCE.BO)
-#
-# Replace everything below with your actual ~100 shortlisted stocks.
+# Auto-generated ticker list for RSI monitor
+# US stocks: plain ticker | Indian (NSE): .NS suffix | Crypto: TICKER-USD
 
-# --- US examples ---
-AAPL
-MSFT
-NVDA
+# --- US Stocks ---
+PEP
 TSLA
+ASML
+PLTR
+GOOG
+AMD
+MSFT
+AAPL
+NVDA
+META
+MU
 AMZN
+COIN
+HOOD
+BEAM
+CRSP
+ROKU
+HIMS
+DUOL
+IBRX
 
-# --- Indian (NSE) examples ---
-RELIANCE.NS
-TCS.NS
-INFY.NS
-HDFCBANK.NS
-ICICIBANK.NS
+# --- Crypto ---
+# Note: WLD-USD and HYPE-USD are newer/smaller listings - verify yfinance
+# has data for these after the first test run; drop if they fail.
+BTC-USD
+ETH-USD
+XRP-USD
+XLM-USD
+SOL-USD
+WLD-USD
+BNB-USD
+HYPE-USD
+
+# --- Indian Stocks (NSE) ---
+BLUESTARCO.NS
+WABAG.NS
+3MINDIA.NS
+THERMAX.NS
+IONEXCHANG.NS
+ITC.NS
+DMART.NS
+COROMANDEL.NS
+CHAMBLFERT.NS
+GSFC.NS
+SAILIFE.NS
+MAXHEALTH.NS
+APOLLOHOSP.NS
+NH.NS
+RAINBOW.NS
+SUDEEPPHRM.NS
+NATCOPHARM.NS
+CIPLA.NS
+DRREDDY.NS
+ZYDUSLIFE.NS
+INDEGENE.NS
+PERSISTENT.NS
+FRACTAL.NS
+IKS.NS
+TATAELXSI.NS
+NETWEB.NS
+CUMMINSIND.NS
+ABB.NS
+VOLTAS.NS
+SIEMENS.NS
+CGPOWER.NS
+POWERINDIA.NS
+VOLTAMP.NS
+IEX.NS
+INOXINDIA.NS
+GRAVITA.NS
+GRWRHITECH.NS
+DEEPAKNTR.NS
+VINATIORGA.NS
+DIVISLAB.NS
+NAVINFLUOR.NS
+NAM-INDIA.NS
+JIOFIN.NS
+TITAN.NS
+ETHOSLTD.NS
+MANYAVAR.NS
+UNITDSPR.NS
+RADICO.NS
+HCLTECH.NS
+SUNPHARMA.NS
+BEL.NS
+HAL.NS
+ZENTEC.NS
+PARAS.NS
+LALPATHLAB.NS
+TIPSMUSIC.NS
