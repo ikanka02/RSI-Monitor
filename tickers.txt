@@ -1,0 +1,21 @@
+# One ticker per line. Lines starting with # are ignored.
+#
+# US stocks: use the plain ticker (e.g. AAPL, MSFT, TSLA)
+# NSE (India) stocks: append .NS (e.g. RELIANCE.NS, TCS.NS, INFY.NS)
+# BSE (India) stocks: append .BO (e.g. RELIANCE.BO)
+#
+# Replace everything below with your actual ~100 shortlisted stocks.
+
+# --- US examples ---
+AAPL
+MSFT
+NVDA
+TSLA
+AMZN
+
+# --- Indian (NSE) examples ---
+RELIANCE.NS
+TCS.NS
+INFY.NS
+HDFCBANK.NS
+ICICIBANK.NS
