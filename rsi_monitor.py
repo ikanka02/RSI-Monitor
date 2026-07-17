@@ -31,6 +31,20 @@ BATCH_SIZE = 20        # tickers per yfinance batch request
 BATCH_PAUSE_SEC = 2    # polite pause between batches to avoid rate limiting
 
 
+def is_indian_ticker(ticker: str) -> bool:
+    return ticker.upper().endswith(".NS") or ticker.upper().endswith(".BO")
+
+
+def filter_by_market(tickers: list[str], market: str) -> list[str]:
+    """market: 'india' keeps .NS/.BO tickers; 'us_crypto' keeps everything else."""
+    if market == "india":
+        return [t for t in tickers if is_indian_ticker(t)]
+    elif market == "us_crypto":
+        return [t for t in tickers if not is_indian_ticker(t)]
+    else:
+        return tickers  # no filter - run everything
+
+
 def load_tickers(path: str) -> list[str]:
     tickers = []
     if not os.path.exists(path):
@@ -148,7 +162,7 @@ def _oversold_lines(rsi_subset: dict[str, float]) -> list[str]:
     return lines
 
 
-def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str | None:
+def build_message(rsi_values: dict[str, float], holdings: set[str], market: str = "all") -> str | None:
     """Returns None if there's nothing to report (caller should skip sending)."""
     holding_values = {t: r for t, r in rsi_values.items() if t in holdings}
     watchlist_values = {t: r for t, r in rsi_values.items() if t not in holdings}
@@ -161,7 +175,12 @@ def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str | Non
     if not sell_lines and not buy_lines:
         return None
 
-    lines = ["*Daily RSI(14) Monitor*\n"]
+    title = {
+        "india": "*Indian Market RSI(14) Report*\n",
+        "us_crypto": "*US + Crypto RSI(14) Report*\n",
+    }.get(market, "*Daily RSI(14) Monitor*\n")
+
+    lines = [title]
     if sell_lines:
         lines.append(f"*📌 Holdings — SELL signal (RSI > {OVERBOUGHT}):*")
         lines.extend(sell_lines)
@@ -176,12 +195,15 @@ def build_message(rsi_values: dict[str, float], holdings: set[str]) -> str | Non
 
 
 def main():
-    watchlist = load_tickers(TICKERS_FILE)
-    holdings = load_tickers(HOLDINGS_FILE)
+    market = os.environ.get("MARKET", "all").strip().lower()  # "india", "us_crypto", or "all"
+
+    watchlist = filter_by_market(load_tickers(TICKERS_FILE), market)
+    holdings = filter_by_market(load_tickers(HOLDINGS_FILE), market)
     holdings_set = set(holdings)
 
     # Union, de-duplicated, preserving order (holdings first so they're not skipped)
     all_tickers = list(dict.fromkeys(holdings + watchlist))
+    print(f"Market filter: {market}")
     print(f"Loaded {len(watchlist)} watchlist tickers and {len(holdings)} holdings "
           f"({len(all_tickers)} unique total).")
 
@@ -192,7 +214,7 @@ def main():
     if failed:
         print(f"Failed/skipped tickers: {sorted(failed)}", file=sys.stderr)
 
-    message = build_message(rsi_values, holdings_set)
+    message = build_message(rsi_values, holdings_set, market)
     if message is None:
         print("No sell signals on holdings, no buy signals on watchlist - not sending a message.")
     else:
