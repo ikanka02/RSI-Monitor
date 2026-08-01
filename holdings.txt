@@ -1,14 +1,34 @@
-# Stocks you actually own (drives the "Holdings" section of the alert).
 
+# --- US Stocks ---
 PEP
-NATCOPHARM.NS
-DMART.NS
-ITC.NS
-TATAELXSI.NS
+TSLA
+ASML
+PLTR
+GOOG
+AMD
+MSFT
+AAPL
+NVDA
+META
+MU
+AMZN
+COIN
+HOOD
+BEAM
+CRSP
+ROKU
+HIMS
+DUOL
+IBRX
 
 # --- Crypto ---
 # Note: WLD-USD and HYPE-USD are newer/smaller listings - verify yfinance
 # has data for these after the first test run; drop if they fail.
 BTC-USD
 ETH-USD
+XRP-USD
+XLM-USD
 SOL-USD
+WLD-USD
+BNB-USD
+HYPE32196-USD
