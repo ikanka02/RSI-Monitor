@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""
+Cheap Valuations -> Telegram
+
+India run (NSE open) : Indian stocks + Indian holdings in "Bought"
+US run    (NYSE open): US stocks + crypto RSI + US/crypto holdings in "Bought"
+
+Rules
+  1. Stocks get a composite valuation score (0 = cheapest, 100 = priciest),
+     ranked against the other stocks of the same market in the watchlist.
+     Metrics: P/E (forward, else TTM), PEG, EV/EBITDA, Price/Sales.
+     -> Cheapest TOP_N non-Mega stocks, ascending.
+     -> Mega stocks: included if cheap (cheapest third) OR within
+        NEAR_52W_LOW_PCT of their 52-week low; the message says which.
+     -> High-risk names are tagged (loss-making, high beta, small cap,
+        heavy debt, listed < 1 year) so the position can be kept small.
+  2. Crypto: Wilder RSI-14 on daily candles; listed if below CRYPTO_RSI_BUY.
+  3. Bought: stocks in the priciest third, crypto with RSI above CRYPTO_RSI_SELL.
+
+Usage
+  python valuation_alerts.py                 # market picked from CRON_SCHEDULE env
+  python valuation_alerts.py --market us     # manual run (ignores holiday check)
+  python valuation_alerts.py --market india --dry-run   # print, don't send
+"""
+import argparse
+import html
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import requests
+import yfinance as yf
+
+# ----------------------------------------------------------------- settings
+WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "valuation_watchlist.txt")
+TOP_N = 5                     # cheapest stocks listed per market
+MEGA_CHEAP_MAX_SCORE = 33.3   # Mega counts as "cheap" at or below this score
+NEAR_52W_LOW_PCT = 10.0       # Mega counts as "near low" within this % of 52W low
+HIGH_VAL_MIN_SCORE = 66.7     # Bought stock flagged at or above this score
+MIN_METRICS = 2               # metrics needed before a stock gets a score
+RSI_PERIOD = 14
+CRYPTO_RSI_BUY = 30
+CRYPTO_RSI_SELL = 70
+SLEEP_BETWEEN_CALLS = 0.4     # seconds, keeps Yahoo happy
+
+# High-risk tag: any one of these is enough
+HIGH_RISK_BETA = 2.0                        # moves 2x the market or more
+SMALL_CAP = {"US": 2e9, "IN": 5e10}         # US $2B, India Rs 5,000 Cr
+HIGH_RISK_DEBT_EQUITY = 200                 # Yahoo reports % (200 = 2x); banks/NBFCs skipped
+NEW_LISTING_DAYS = 365
+
+# Must match the cron lines in .github/workflows/valuation-alerts.yml
+CRON_INDIA = "50 3 * * 1-5"     # 09:20 IST
+CRON_US_EDT = "35 13 * * 1-5"   # 09:35 New York, summer time
+CRON_US_EST = "35 14 * * 1-5"   # 09:35 New York, winter time
+
+YAHOO_CRYPTO_OVERRIDES = {"HYPE": "HYPE32196-USD"}
+
+# Lets plain names ("Tesla") work in the watchlist too
+NAME_ALIASES = {
+    "alphabet": "GOOGL", "google": "GOOGL", "tesla": "TSLA", "spacex": "SPCX",
+    "meta": "META", "microsoft": "MSFT", "amazon": "AMZN", "nvidia": "NVDA",
+    "eaton": "ETN", "eli lilly": "LLY", "el lilly": "LLY", "duolingo": "DUOL",
+    "spotify": "SPOT", "quantinuum": "QNT", "bitcoin": "BTC", "ethereum": "ETH",
+}
+
+MARKET_LABEL = {"IN": "🇮🇳 India open", "US": "🇺🇸 US open"}
+MARKET_TZ = {"IN": "Asia/Kolkata", "US": "America/New_York"}
+CALENDAR = {"IN": "XBOM", "US": "XNYS"}
+
+
+# ----------------------------------------------------------------- watchlist
+@dataclass
+class Item:
+    ticker: str
+    name: str
+    market: str                      # "US" | "IN" | "CRYPTO"
+    yahoo: str
+    categories: list = field(default_factory=list)
+
+    @property
+    def is_mega(self):
+        return any(c.lower().startswith("mega") for c in self.categories)
+
+
+SECTION_PATTERNS = [
+    ("BOUGHT", re.compile(r"^bought\b", re.I)),
+    ("CRYPTO", re.compile(r"^crypto\b", re.I)),
+    ("IN", re.compile(r"^india(n)?\b.*watchlist", re.I)),
+    ("US", re.compile(r"^us\b.*watchlist", re.I)),
+]
+SEP_RE = re.compile(r"\s+[-–—]\s+")
+TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9&.\-=]{0,19}$")
+RULE_RE = re.compile(r"^[-=_\s]+$")
+
+
+def yahoo_symbol(ticker, market):
+    if market == "IN":
+        return ticker if ticker.endswith((".NS", ".BO")) else ticker + ".NS"
+    if market == "CRYPTO":
+        if ticker in YAHOO_CRYPTO_OVERRIDES:
+            return YAHOO_CRYPTO_OVERRIDES[ticker]
+        return ticker if ticker.endswith("-USD") else ticker + "-USD"
+    return ticker
+
+
+def parse_item(line):
+    """Return (ticker, name) or None."""
+    parts = SEP_RE.split(line, maxsplit=1)
+    left = parts[0].strip()
+    right = parts[1].strip() if len(parts) > 1 else ""
+    if TICKER_RE.match(left):
+        return left, right or left
+    if right and TICKER_RE.match(right):          # "IonQ - IONQ"
+        return right, left
+    alias = NAME_ALIASES.get(left.lower())
+    if alias:
+        return alias, left
+    return None
+
+
+def load_watchlist(path=WATCHLIST_FILE):
+    """Returns ({market: {ticker: Item}}, [bought (ticker, name)])."""
+    lists = {"US": {}, "IN": {}, "CRYPTO": {}}
+    bought_raw = []
+    section, category = None, None
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or RULE_RE.match(line):
+                continue
+            header = next((s for s, rx in SECTION_PATTERNS if rx.match(line)), None)
+            if header:
+                section, category = header, None
+                continue
+            if section is None:
+                continue
+            if line.endswith(":"):
+                category = line.rstrip(":").strip()
+                continue
+            parsed = parse_item(line)
+            if not parsed:
+                print(f"  ! Could not read line, skipped: {line!r}")
+                continue
+            ticker, name = parsed
+            if section == "BOUGHT":
+                bought_raw.append((ticker, name))
+                continue
+            book = lists[section]
+            if ticker in book:
+                if category and category not in book[ticker].categories:
+                    book[ticker].categories.append(category)
+            else:
+                book[ticker] = Item(ticker, name, section,
+                                    yahoo_symbol(ticker, section),
+                                    [category] if category else [])
+    return lists, bought_raw
+
+
+def resolve_bought(lists, bought_raw):
+    """Attach each holding to a market; holdings not in the watchlist are added."""
+    held = {"US": set(), "IN": set(), "CRYPTO": set()}
+    for ticker, name in bought_raw:
+        market = next((m for m in ("US", "IN", "CRYPTO") if ticker in lists[m]), None)
+        if market is None:
+            if ticker.endswith((".NS", ".BO")):
+                market = "IN"
+            elif ticker.endswith("-USD"):
+                market = "CRYPTO"
+            else:
+                market = "US"
+            lists[market][ticker] = Item(ticker, name, market,
+                                         yahoo_symbol(ticker, market), ["Bought"])
+        held[market].add(ticker)
+    return held
+
+
+# ----------------------------------------------------------------- data
+def _num(x):
+    try:
+        x = float(x)
+        return x if np.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_info(symbol, retries=3):
+    for attempt in range(retries):
+        try:
+            info = yf.Ticker(symbol).info
+            if info:
+                return info
+        except Exception as exc:                       # rate limit / network
+            print(f"  ! {symbol}: {type(exc).__name__}: {exc}")
+        if attempt < retries - 1:
+            time.sleep(5 * (2 ** attempt))
+    return None
+
+
+def fetch_closes(symbol, period="1y", retries=3):
+    for attempt in range(retries):
+        try:
+            hist = yf.Ticker(symbol).history(period=period, interval="1d",
+                                             auto_adjust=False)
+            closes = hist["Close"].dropna() if hist is not None and not hist.empty else None
+            if closes is not None and len(closes):
+                return closes
+        except Exception as exc:
+            print(f"  ! {symbol}: {type(exc).__name__}: {exc}")
+        if attempt < retries - 1:
+            time.sleep(5 * (2 ** attempt))
+    return None
+
+
+_fx_cache = {}
+
+
+def fx_rate(src, dst):
+    """Units of dst per 1 src (e.g. TWD->USD)."""
+    if not src or not dst or src == dst:
+        return 1.0
+    key = (src, dst)
+    if key not in _fx_cache:
+        closes = fetch_closes(f"{src}{dst}=X", period="5d")
+        _fx_cache[key] = float(closes.iloc[-1]) if closes is not None else None
+    return _fx_cache[key]
+
+
+def valuation_row(item, info):
+    """Pull the four metrics. Recomputes ratios when the company reports in a
+    different currency from its quote (ADRs like TSM/SONY), where Yahoo's own
+    P/S and EV/EBITDA are known to be wrong."""
+    g = lambda k: _num(info.get(k))
+    price = g("currentPrice") or g("regularMarketPrice")
+    mcap = g("marketCap")
+    quote_ccy, fin_ccy = info.get("currency"), info.get("financialCurrency")
+    same_ccy = not fin_ccy or not quote_ccy or fin_ccy == quote_ccy
+    fx = 1.0 if same_ccy else fx_rate(fin_ccy, quote_ccy)
+
+    def conv(v):
+        return v * fx if (v is not None and fx) else None
+
+    revenue, ebitda = conv(g("totalRevenue")), conv(g("ebitda"))
+    net_income = conv(g("netIncomeToCommon"))
+    debt, cash = conv(g("totalDebt")) or 0.0, conv(g("totalCash")) or 0.0
+
+    # --- P/E: forward if sane, else TTM
+    ttm_pe = (mcap / net_income) if (mcap and net_income and net_income > 0) else None
+    if ttm_pe is None and same_ccy and (g("trailingPE") or 0) > 0:
+        ttm_pe = g("trailingPE")
+    fwd_pe = g("forwardPE") if same_ccy else None      # forward EPS unreliable for ADRs
+    pe, pe_src = (fwd_pe, "fwd") if (fwd_pe and fwd_pe > 0) else (ttm_pe, "ttm")
+    eps = g("trailingEps")
+    loss_making = pe is None and (
+        (net_income is not None and net_income < 0)
+        or (eps is not None and eps < 0)
+        or (g("forwardPE") is not None and g("forwardPE") < 0))
+    if pe is not None and pe < 1:                      # data error guard
+        pe = None
+
+    # --- PEG
+    peg = g("trailingPegRatio") or g("pegRatio")
+    if peg is not None and not (0 < peg < 50):
+        peg = None
+
+    # --- EV/EBITDA
+    ev = g("enterpriseValue") if same_ccy else ((mcap + debt - cash) if mcap else None)
+    ev_ebitda, ev_negative = None, False
+    if ev and ebitda:
+        if ebitda > 0:
+            ev_ebitda = ev / ebitda
+        else:
+            ev_negative = True
+    elif same_ccy and (g("enterpriseToEbitda") or 0) > 0:
+        ev_ebitda = g("enterpriseToEbitda")
+
+    # --- P/S
+    ps = (mcap / revenue) if (mcap and revenue and revenue > 0) else None
+    if ps is None and same_ccy:
+        ps = g("priceToSalesTrailing12Months")
+    if ps is not None and ps < 0.05:                   # data error guard
+        ps = None
+
+    low52 = g("fiftyTwoWeekLow")
+    pct_above_low = ((price / low52 - 1) * 100) if (price and low52) else None
+
+    # --- high-risk flags
+    risk = []
+    if (g("netIncomeToCommon") or 0) < 0 or (eps or 0) < 0:
+        risk.append("loss-making")
+    beta = g("beta")
+    if beta is not None and beta >= HIGH_RISK_BETA:
+        risk.append(f"beta {beta:.1f}")
+    base_ccy = "INR" if item.market == "IN" else "USD"
+    to_base = 1.0 if quote_ccy in (None, base_ccy) else fx_rate(quote_ccy, base_ccy)
+    if mcap and to_base and mcap * to_base < SMALL_CAP.get(item.market, 0):
+        cap = mcap * to_base
+        risk.append(f"small cap ₹{cap / 1e7:,.0f} Cr" if item.market == "IN"
+                    else f"small cap ${cap / 1e9:.1f}B")
+    de = g("debtToEquity")
+    if de is not None and de > HIGH_RISK_DEBT_EQUITY and info.get("sector") != "Financial Services":
+        risk.append(f"debt/equity {de / 100:.1f}x")
+    first_ms = g("firstTradeDateMilliseconds") or ((g("firstTradeDateEpochUtc") or 0) * 1000)
+    if first_ms and (time.time() * 1000 - first_ms) < NEW_LISTING_DAYS * 86_400_000:
+        risk.append("listed <1y")
+
+    return {
+        "ticker": item.ticker, "name": item.name, "mega": item.is_mega,
+        "category": ", ".join(item.categories), "price": price,
+        "currency": quote_ccy, "pe": pe, "pe_src": pe_src,
+        "pe_worst": bool(loss_making), "peg": peg, "ev_ebitda": ev_ebitda,
+        "ev_worst": ev_negative, "ps": ps, "low52": low52,
+        "pct_above_low": pct_above_low, "risk": ", ".join(risk),
+    }
+
+
+def score_universe(rows):
+    """Composite percentile score: 0 = cheapest, 100 = priciest."""
+    df = pd.DataFrame(rows).set_index("ticker")
+    pct = {}
+    for metric, worst_col in (("pe", "pe_worst"), ("peg", None),
+                              ("ev_ebitda", "ev_worst"), ("ps", None)):
+        s = pd.to_numeric(df[metric], errors="coerce")
+        valid = s[s > 0]
+        col = pd.Series(np.nan, index=df.index)
+        if len(valid) == 1:
+            col.loc[valid.index] = 0.5
+        elif len(valid) > 1:
+            col.loc[valid.index] = (valid.rank(method="average") - 1) / (len(valid) - 1)
+        if worst_col:
+            col[df[worst_col].astype(bool)] = 1.0       # losses / negative EBITDA
+        pct[metric] = col
+    pct = pd.DataFrame(pct)
+    df["n_metrics"] = pct.notna().sum(axis=1)
+    df["score"] = (pct.mean(axis=1) * 100).where(df["n_metrics"] >= MIN_METRICS)
+    return df
+
+
+def wilder_rsi(closes, period=RSI_PERIOD):
+    """Same as TradingView ta.rsi (RMA seeded with SMA)."""
+    delta = np.diff(np.asarray(closes, dtype=float))
+    if len(delta) < period:
+        return None
+    gains, losses = np.clip(delta, 0, None), np.clip(-delta, 0, None)
+    avg_g, avg_l = gains[:period].mean(), losses[:period].mean()
+    for i in range(period, len(delta)):
+        avg_g = (avg_g * (period - 1) + gains[i]) / period
+        avg_l = (avg_l * (period - 1) + losses[i]) / period
+    if avg_l == 0:
+        return 100.0
+    return 100 - 100 / (1 + avg_g / avg_l)
+
+
+# ----------------------------------------------------------------- formatting
+def f(x, d=1):
+    return "–" if x is None or pd.isna(x) else f"{x:,.{d}f}"
+
+
+def esc(s):
+    return html.escape(str(s), quote=False)
+
+
+def metric_bits(r):
+    bits = [f"P/E {f(r.pe)}" if pd.notna(r.pe) else ("Loss-making" if r.pe_worst else None)]
+    if pd.notna(r.peg):
+        bits.append(f"PEG {f(r.peg, 2)}")
+    elif pd.notna(r.ev_ebitda):
+        bits.append(f"EV/EBITDA {f(r.ev_ebitda)}")
+    elif pd.notna(r.ps):
+        bits.append(f"P/S {f(r.ps)}")
+    return " · ".join(b for b in bits if b)
+
+
+def stock_line(prefix, ticker, r, held, extra="", show_score=True):
+    tag = " 💼" if ticker in held else ""
+    score = f" · score {f(r.score, 0)}" if show_score else ""
+    line = f"{prefix} <b>{esc(ticker)}</b>{tag}{score} · {metric_bits(r)}"
+    return line + (f" · {extra}" if extra else "")
+
+
+def risk_line(r):
+    return f"\n    ⚠️ High risk: {esc(r.risk)}" if r.risk else ""
+
+
+def split_message(text, limit=4000):
+    chunks, cur = [], ""
+    for block in text.split("\n"):
+        if cur and len(cur) + len(block) + 1 > limit:
+            chunks.append(cur)
+            cur = ""
+        cur = f"{cur}\n{block}" if cur else block
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def send_telegram(text, dry_run=False):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    print("\n" + "=" * 60 + "\n" + text + "\n" + "=" * 60)
+    if dry_run:
+        print("Dry run: message not sent.")
+        return
+    if not token or not chat_id:
+        sys.exit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing – check repo secrets.")
+    for chunk in split_message(text):
+        resp = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                             json={"chat_id": chat_id, "text": chunk,
+                                   "parse_mode": "HTML",
+                                   "disable_web_page_preview": True},
+                             timeout=30)
+        if not resp.ok:
+            sys.exit(f"Telegram error {resp.status_code}: {resp.text}")
+    print("Sent to Telegram.")
+
+
+def write_step_summary(market, df, crypto_rows):
+    path = os.getenv("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    out = [f"## Valuation ranking – {MARKET_LABEL.get(market, market)}", "",
+           "| # | Ticker | Score | P/E | PEG | EV/EBITDA | P/S | % above 52W low | High risk | Category |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
+    if df is not None:
+        for i, (t, r) in enumerate(df.sort_values("score", na_position="last").iterrows(), 1):
+            pe = f(r.pe) + (f" ({r.pe_src})" if pd.notna(r.pe) else "") if not r.pe_worst else "loss"
+            out.append(f"| {i} | {t} | {f(r.score, 0)} | {pe} | {f(r.peg, 2)} | "
+                       f"{'neg' if r.ev_worst else f(r.ev_ebitda)} | {f(r.ps)} | "
+                       f"{f(r.pct_above_low)} | {r.risk or '–'} | {r.category} |")
+    if crypto_rows:
+        out += ["", "## Crypto RSI (14, 1D)", "", "| Coin | RSI | Price |", "|---|---|---|"]
+        out += [f"| {c['ticker']} | {f(c['rsi'])} | {f(c['price'], 4)} |" for c in crypto_rows]
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+
+
+# ----------------------------------------------------------------- run logic
+def resolve_market(args):
+    if args.market:
+        return {"india": "IN", "us": "US"}[args.market], True
+    cron = os.getenv("CRON_SCHEDULE", "").strip()
+    if cron == CRON_INDIA:
+        return "IN", False
+    if cron in (CRON_US_EDT, CRON_US_EST):
+        in_dst = bool(datetime.now(ZoneInfo("America/New_York")).dst())
+        if (cron == CRON_US_EDT) != in_dst:
+            print("Not the active daylight-saving slot today – skipping.")
+            return None, False
+        return "US", False
+    sys.exit(f"Unknown schedule {cron!r}. Use --market india|us for manual runs.")
+
+
+def is_trading_day(market):
+    today = datetime.now(ZoneInfo(MARKET_TZ[market])).date().isoformat()
+    try:
+        import exchange_calendars as xc
+        return bool(xc.get_calendar(CALENDAR[market]).is_session(today))
+    except Exception as exc:                          # fail open
+        print(f"Holiday check skipped ({exc}); assuming market is open.")
+        return True
+
+
+def run_stocks(items, held):
+    rows, missing = [], []
+    for item in items.values():
+        info = fetch_info(item.yahoo)
+        time.sleep(SLEEP_BETWEEN_CALLS)
+        if not info or not (_num(info.get("currentPrice")) or _num(info.get("regularMarketPrice"))):
+            missing.append(item.ticker)
+            continue
+        rows.append(valuation_row(item, info))
+        print(f"  {item.ticker:<12} ok")
+    if not rows:
+        return None, missing, []
+    df = score_universe(rows)
+    missing += [t for t in df.index if pd.isna(df.at[t, "score"])]
+
+    lines = []
+    scored = df[df["score"].notna()]
+    mega = df[df["mega"]]
+    if len(mega):
+        lines.append(f"\n<b>⭐ Mega · cheap valuation OR near 52W low</b>")
+        hits = []
+        for t, r in mega.sort_values("score", na_position="last").iterrows():
+            cheap = pd.notna(r.score) and r.score <= MEGA_CHEAP_MAX_SCORE
+            near_low = pd.notna(r.pct_above_low) and r.pct_above_low <= NEAR_52W_LOW_PCT
+            if cheap or near_low:
+                why = []
+                if cheap:
+                    why.append(f"✅ Cheap valuation · score {f(r.score, 0)}")
+                if near_low:
+                    why.append(f"📉 Near 52W low · {f(r.pct_above_low, 0)}% above")
+                hits.append(stock_line("•", t, r, held, show_score=False)
+                            + "".join(f"\n    {w}" for w in why) + risk_line(r))
+        lines += hits or ["None today"]
+
+    cheapest = scored[~scored["mega"]].sort_values("score").head(TOP_N)
+    lines.append(f"\n<b>🟢 Cheapest {len(cheapest)}</b>")
+    lines += [stock_line(f"{i}.", t, r, held) + risk_line(r)
+              for i, (t, r) in enumerate(cheapest.iterrows(), 1)] or ["No scored stocks"]
+
+    sell = [stock_line("•", t, r, set(), "expensive")
+            for t, r in scored.sort_values("score", ascending=False).iterrows()
+            if t in held and r.score >= HIGH_VAL_MIN_SCORE]
+    return df, missing, (lines, sell)
+
+
+def run_crypto(items, held):
+    rows, missing = [], []
+    for item in items.values():
+        closes = fetch_closes(item.yahoo)
+        time.sleep(SLEEP_BETWEEN_CALLS)
+        rsi = wilder_rsi(closes) if closes is not None else None
+        if rsi is None:
+            missing.append(item.ticker)
+            continue
+        rows.append({"ticker": item.ticker, "rsi": rsi, "price": float(closes.iloc[-1])})
+        print(f"  {item.ticker:<12} RSI {rsi:.1f}")
+    rows.sort(key=lambda c: c["rsi"])
+    lines = [f"\n<b>🪙 Crypto · RSI(14, 1D) below {CRYPTO_RSI_BUY}</b>"]
+    buys = [c for c in rows if c["rsi"] < CRYPTO_RSI_BUY]
+    lines += [f"• <b>{esc(c['ticker'])}</b>{' 💼' if c['ticker'] in held else ''}"
+              f" · RSI {f(c['rsi'])} · ${f(c['price'], 4 if c['price'] < 1 else 2)}" for c in buys]
+    if not buys:
+        lines.append("None today" + (f" · lowest {rows[0]['ticker']} {f(rows[0]['rsi'])}" if rows else ""))
+    sell = [f"• <b>{esc(c['ticker'])}</b> · RSI {f(c['rsi'])}"
+            for c in sorted(rows, key=lambda c: -c["rsi"])
+            if c["ticker"] in held and c["rsi"] > CRYPTO_RSI_SELL]
+    return rows, missing, lines, sell
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--market", choices=["india", "us"])
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    market, forced = resolve_market(args)
+    if market is None:
+        return
+    lists, bought_raw = load_watchlist()
+    held = resolve_bought(lists, bought_raw)
+    stocks_open = forced or is_trading_day(market)
+    if market == "IN" and not stocks_open:
+        print("NSE holiday – no message.")
+        return
+
+    now = datetime.now(ZoneInfo(MARKET_TZ[market]))
+    msg = [f"📉 <b>Cheap Valuations · {MARKET_LABEL[market]}</b>",
+           now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET")]
+    sell_lines, missing, df, crypto_rows = [], [], None, []
+
+    if stocks_open:
+        print(f"Scoring {len(lists[market])} {market} stocks...")
+        msg.append(f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list</i>")
+        df, miss, result = run_stocks(lists[market], held[market])
+        missing += miss
+        if result:
+            lines, sell = result
+            msg += lines
+            sell_lines += sell
+    else:
+        msg.append("<i>US market holiday – stocks skipped</i>")
+
+    if market == "US":
+        print(f"Checking {len(lists['CRYPTO'])} cryptos...")
+        crypto_rows, miss, lines, sell = run_crypto(lists["CRYPTO"], held["CRYPTO"])
+        missing += miss
+        msg += lines
+        sell_lines += sell
+
+    has_holdings = held[market] or (market == "US" and held["CRYPTO"])
+    if has_holdings:
+        msg.append("\n<b>🔴 Bought · consider selling</b>")
+        msg += sell_lines or ["Nothing expensive yet"]
+    if any("High risk" in line for line in msg):
+        msg.append("\n<i>⚠️ High risk = loss-making, beta ≥ 2, small cap, debt > 2x equity "
+                   "or listed under 1 year → keep the position small</i>")
+    if missing:
+        msg.append(f"\n❔ No/partial data: {esc(', '.join(sorted(set(missing))))}")
+
+    write_step_summary(market, df, crypto_rows)
+    send_telegram("\n".join(msg), dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    main()
