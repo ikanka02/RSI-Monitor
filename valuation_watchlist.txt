@@ -71,6 +71,12 @@ IONQ - IonQ
 QNT - Quantinuum
 QBTS - D-Wave Quantum
 
+Precision Engineering :
+------------------------
+CRS – Carpenter Technology
+CW – Curtiss-Wright
+HWM – Howmet Aerospace
+
 ENTERTAINMENT / OTHER :
 ------------------------
 DUOL - Duolingo
@@ -111,6 +117,7 @@ HEALTHCARE - TECH / SERVICES :
 INDGN - Indegene
 IKS - Inventurus Knowledge Solutions
 SAGILITY - Sagility India
+JSLL - Jeena Sikho Lifecare Ltd
 
 PHARMA :
 DIVISLAB - Divi's Laboratories
@@ -150,6 +157,7 @@ INDOMIM - Indo-MIM
 SUNDRMFAST - Sundram Fasteners
 MOTHERSON - Samvardhana Motherson
 MINDACORP - Minda Corporation
+AZAD - Azad Engineering
 
 FINANCIALS :
 NAM-INDIA - Nippon Life India AMC
@@ -158,6 +166,13 @@ JIOFIN - Jio Financial Services
 OTHER :
 TIPSMUSIC - Tips Music
 
+ALCOHOL/PREMIUM :
+TITAN
+RADICO — Radico Khaitan
+MCDOWELL-N — United Spirits
+UBL — United Breweries
+SULA — Sula Vineyards
+TI - Tilak Industries
 
 CRYPTO [USD] :
 ===========
@@ -173,7 +188,6 @@ HYPE - Hyperliquid
 
 Bought :
 ---------
-# Add what you hold, same format. Examples:
-GOOGL - Alphabet
-TSLA - Tesla
+MU - Micron Technology
 XLM - Stellar
+
