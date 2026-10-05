@@ -16,6 +16,7 @@ MSFT - Microsoft
 AMZN - Amazon
 NVDA - Nvidia
 TSM - Taiwan Semiconductor
+AAPL - Apple
 
 AI CHIPS / SEMICONDUCTORS :
 ----------------------------
@@ -76,6 +77,14 @@ Precision Engineering :
 CRS – Carpenter Technology
 CW – Curtiss-Wright
 HWM – Howmet Aerospace
+
+Near-monopoly [LT] :
+--------------------
+V - Visa
+MA - Mastercard
+ISRG - Intuitive Surgical
+KLAC - KLA Corporation
+MCO - Moody's
 
 ENTERTAINMENT / OTHER :
 ------------------------
@@ -191,4 +200,3 @@ Bought :
 MU - Micron Technology
 XLM - Stellar
 GOOGL - Alphabet
-
