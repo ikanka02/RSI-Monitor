@@ -14,6 +14,8 @@ Rules
         NEAR_52W_LOW_PCT of their 52-week low; the message says which.
      -> High-risk names are tagged (loss-making, high beta, small cap,
         heavy debt, listed < 1 year) so the position can be kept small.
+     -> Every stock line shows RSI(14) on daily candles; stocks that are both
+        cheap (cheapest third) and oversold get their own section.
   2. Crypto: Wilder RSI-14 on daily candles; listed if below CRYPTO_RSI_BUY.
   3. Bought: stocks in the priciest third, crypto with RSI above CRYPTO_RSI_SELL.
 
@@ -41,13 +43,16 @@ import yfinance as yf
 WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "valuation_watchlist.txt")
 TOP_N = 5                     # cheapest stocks listed per market
-MEGA_CHEAP_MAX_SCORE = 33.3   # Mega counts as "cheap" at or below this score
+CHEAP_MAX_SCORE = 33.3        # "cheap" at or below this score (cheapest third)
 NEAR_52W_LOW_PCT = 10.0       # Mega counts as "near low" within this % of 52W low
 HIGH_VAL_MIN_SCORE = 66.7     # Bought stock flagged at or above this score
 MIN_METRICS = 2               # metrics needed before a stock gets a score
 RSI_PERIOD = 14
 CRYPTO_RSI_BUY = 30
 CRYPTO_RSI_SELL = 70
+STOCK_RSI_OVERSOLD = 35       # stock RSI below this = oversold (old RSI monitor's buy line)
+STOCK_RSI_OVERBOUGHT = 65     # stock RSI above this = overbought
+TOP_PICKS = 10                # max lines in the "cheap + oversold" section
 SLEEP_BETWEEN_CALLS = 0.4     # seconds, keeps Yahoo happy
 
 # High-risk tag: any one of these is enough
@@ -62,6 +67,7 @@ CRON_US_EDT = "35 13 * * 1-5"   # 09:35 New York, summer time
 CRON_US_EST = "35 14 * * 1-5"   # 09:35 New York, winter time
 
 YAHOO_CRYPTO_OVERRIDES = {"HYPE": "HYPE32196-USD"}
+IN_SYMBOL_RENAMES = {"MCDOWELL-N": "UNITDSPR"}   # NSE renamed United Spirits
 
 # Lets plain names ("Tesla") work in the watchlist too
 NAME_ALIASES = {
@@ -103,6 +109,7 @@ RULE_RE = re.compile(r"^[-=_\s]+$")
 
 def yahoo_symbol(ticker, market):
     if market == "IN":
+        ticker = IN_SYMBOL_RENAMES.get(ticker, ticker)
         return ticker if ticker.endswith((".NS", ".BO")) else ticker + ".NS"
     if market == "CRYPTO":
         if ticker in YAHOO_CRYPTO_OVERRIDES:
@@ -378,10 +385,17 @@ def metric_bits(r):
     return " · ".join(b for b in bits if b)
 
 
+def rsi_bit(rsi):
+    if rsi is None or pd.isna(rsi):
+        return "RSI –"
+    mark = "🔻" if rsi < STOCK_RSI_OVERSOLD else ("🔺" if rsi > STOCK_RSI_OVERBOUGHT else "")
+    return f"RSI {rsi:.0f}{mark}"
+
+
 def stock_line(prefix, ticker, r, held, extra="", show_score=True):
     tag = " 💼" if ticker in held else ""
     score = f" · score {f(r.score, 0)}" if show_score else ""
-    line = f"{prefix} <b>{esc(ticker)}</b>{tag}{score} · {metric_bits(r)}"
+    line = f"{prefix} <b>{esc(ticker)}</b>{tag}{score} · {rsi_bit(r.rsi)} · {metric_bits(r)}"
     return line + (f" · {extra}" if extra else "")
 
 
@@ -426,12 +440,12 @@ def write_step_summary(market, df, crypto_rows):
     if not path:
         return
     out = [f"## Valuation ranking – {MARKET_LABEL.get(market, market)}", "",
-           "| # | Ticker | Score | P/E | PEG | EV/EBITDA | P/S | % above 52W low | High risk | Category |",
-           "|---|---|---|---|---|---|---|---|---|---|"]
+           "| # | Ticker | Score | RSI | P/E | PEG | EV/EBITDA | P/S | % above 52W low | High risk | Category |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"]
     if df is not None:
         for i, (t, r) in enumerate(df.sort_values("score", na_position="last").iterrows(), 1):
             pe = f(r.pe) + (f" ({r.pe_src})" if pd.notna(r.pe) else "") if not r.pe_worst else "loss"
-            out.append(f"| {i} | {t} | {f(r.score, 0)} | {pe} | {f(r.peg, 2)} | "
+            out.append(f"| {i} | {t} | {f(r.score, 0)} | {f(r.rsi, 0)} | {pe} | {f(r.peg, 2)} | "
                        f"{'neg' if r.ev_worst else f(r.ev_ebitda)} | {f(r.ps)} | "
                        f"{f(r.pct_above_low)} | {r.risk or '–'} | {r.category} |")
     if crypto_rows:
@@ -475,8 +489,12 @@ def run_stocks(items, held):
         if not info or not (_num(info.get("currentPrice")) or _num(info.get("regularMarketPrice"))):
             missing.append(item.ticker)
             continue
-        rows.append(valuation_row(item, info))
-        print(f"  {item.ticker:<12} ok")
+        row = valuation_row(item, info)
+        closes = fetch_closes(item.yahoo)
+        time.sleep(SLEEP_BETWEEN_CALLS)
+        row["rsi"] = wilder_rsi(closes) if closes is not None else None
+        rows.append(row)
+        print(f"  {item.ticker:<12} ok  RSI {f(row['rsi'])}")
     if not rows:
         return None, missing, []
     df = score_universe(rows)
@@ -484,12 +502,18 @@ def run_stocks(items, held):
 
     lines = []
     scored = df[df["score"].notna()]
+    rsi = pd.to_numeric(scored["rsi"], errors="coerce")
+    picks = scored[(scored["score"] <= CHEAP_MAX_SCORE) & (rsi < STOCK_RSI_OVERSOLD)]
+    picks = picks.assign(_rsi=rsi).sort_values("_rsi").head(TOP_PICKS)
+    lines.append(f"\n<b>🎯 Cheap + oversold · score ≤ {CHEAP_MAX_SCORE:.0f}, RSI below {STOCK_RSI_OVERSOLD}</b>")
+    lines += [stock_line("•", t, r, held) + risk_line(r) for t, r in picks.iterrows()] or ["None today"]
+
     mega = df[df["mega"]]
     if len(mega):
         lines.append(f"\n<b>⭐ Mega · cheap valuation OR near 52W low</b>")
         hits = []
         for t, r in mega.sort_values("score", na_position="last").iterrows():
-            cheap = pd.notna(r.score) and r.score <= MEGA_CHEAP_MAX_SCORE
+            cheap = pd.notna(r.score) and r.score <= CHEAP_MAX_SCORE
             near_low = pd.notna(r.pct_above_low) and r.pct_above_low <= NEAR_52W_LOW_PCT
             if cheap or near_low:
                 why = []
@@ -560,6 +584,7 @@ def main():
     if stocks_open:
         print(f"Scoring {len(lists[market])} {market} stocks...")
         msg.append(f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list</i>")
+        msg.append(f"<i>RSI(14, 1D): 🔻 below {STOCK_RSI_OVERSOLD} oversold · 🔺 above {STOCK_RSI_OVERBOUGHT} overbought</i>")
         df, miss, result = run_stocks(lists[market], held[market])
         missing += miss
         if result:
