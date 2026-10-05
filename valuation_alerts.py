@@ -9,13 +9,21 @@ Rules
   1. Stocks get a composite valuation score (0 = cheapest, 100 = priciest),
      ranked against the other stocks of the same market in the watchlist.
      Metrics: P/E (forward, else TTM), PEG, EV/EBITDA, Price/Sales.
-     -> Cheapest TOP_N non-Mega stocks, ascending.
-     -> Mega stocks: included if cheap (cheapest third) OR within
-        NEAR_52W_LOW_PCT of their 52-week low; the message says which.
+     -> Long-term stocks (Mega, Precision Engineering, or any category marked
+        [LT]) get their own section, most beaten down first. Signals:
+        20%+ below 52-week high, within 10% of 52-week low, RSI below 35,
+        cheap valuation. They are kept out of the swing tiers below.
      -> High-risk names are tagged (loss-making, high beta, small cap,
         heavy debt, listed < 1 year) so the position can be kept small.
-     -> Every stock line shows RSI(14) on daily candles; stocks that are both
-        cheap (cheapest third) and oversold get their own section.
+     -> Every stock line shows RSI(14) on daily candles (last completed day).
+     -> Cheap stocks (cheapest third) are tiered by RSI behaviour:
+        🔥 reversal confirmed : RSI dipped below 35 in the last 10 days, is back
+                                at/above 35 and rising; no loss / heavy debt
+        🟠 early reversal     : RSI still at/below 35 but up 2 days in a row and
+                                at least 3 points off its 10-day low; no loss / heavy debt
+        👀 oversold, waiting  : RSI below 35, not turning yet
+        Each tier line shows the 10-day RSI low, the rebound from it, and
+        📈 / 📉 for price above / below its 200-day average.
   2. Crypto: Wilder RSI-14 on daily candles; listed if below CRYPTO_RSI_BUY.
   3. Bought: stocks in the priciest third, crypto with RSI above CRYPTO_RSI_SELL.
 
@@ -42,9 +50,11 @@ import yfinance as yf
 # ----------------------------------------------------------------- settings
 WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "valuation_watchlist.txt")
-TOP_N = 5                     # cheapest stocks listed per market
 CHEAP_MAX_SCORE = 33.3        # "cheap" at or below this score (cheapest third)
-NEAR_52W_LOW_PCT = 10.0       # Mega counts as "near low" within this % of 52W low
+NEAR_52W_LOW_PCT = 10.0       # long-term: "near low" within this % of 52W low
+LT_DRAWDOWN_PCT = 20.0        # long-term: "beaten down" at 20%+ below 52W high
+LONG_TERM_CATEGORIES = ("mega", "precision engineering")   # category name starts with
+LT_MARKER = "[lt]"            # or put [LT] in any category heading, e.g. "AI COOLING [LT] :"
 HIGH_VAL_MIN_SCORE = 66.7     # Bought stock flagged at or above this score
 MIN_METRICS = 2               # metrics needed before a stock gets a score
 RSI_PERIOD = 14
@@ -52,7 +62,11 @@ CRYPTO_RSI_BUY = 30
 CRYPTO_RSI_SELL = 70
 STOCK_RSI_OVERSOLD = 35       # stock RSI below this = oversold (old RSI monitor's buy line)
 STOCK_RSI_OVERBOUGHT = 65     # stock RSI above this = overbought
-TOP_PICKS = 10                # max lines in the "cheap + oversold" section
+TOP_PICKS = 10                # max lines per reversal tier
+REVERSAL_LOOKBACK = 10        # sessions to look back for the RSI low
+EARLY_MIN_REBOUND = 3         # early reversal: RSI at least this far above its low
+DMA_DAYS = 200
+MARKET_CLOSE = {"IN": (15, 30), "US": (16, 0)}   # local time; before this, today's bar is partial
 SLEEP_BETWEEN_CALLS = 0.4     # seconds, keeps Yahoo happy
 
 # High-risk tag: any one of these is enough
@@ -92,8 +106,12 @@ class Item:
     categories: list = field(default_factory=list)
 
     @property
-    def is_mega(self):
-        return any(c.lower().startswith("mega") for c in self.categories)
+    def is_long_term(self):
+        for c in self.categories:
+            low = c.lower()
+            if LT_MARKER in low or low.startswith(LONG_TERM_CATEGORIES):
+                return True
+        return False
 
 
 SECTION_PATTERNS = [
@@ -295,8 +313,9 @@ def valuation_row(item, info):
     if ps is not None and ps < 0.05:                   # data error guard
         ps = None
 
-    low52 = g("fiftyTwoWeekLow")
+    low52, high52 = g("fiftyTwoWeekLow"), g("fiftyTwoWeekHigh")
     pct_above_low = ((price / low52 - 1) * 100) if (price and low52) else None
+    pct_below_high = ((1 - price / high52) * 100) if (price and high52) else None
 
     # --- high-risk flags
     risk = []
@@ -319,12 +338,13 @@ def valuation_row(item, info):
         risk.append("listed <1y")
 
     return {
-        "ticker": item.ticker, "name": item.name, "mega": item.is_mega,
+        "ticker": item.ticker, "name": item.name, "long_term": item.is_long_term,
         "category": ", ".join(item.categories), "price": price,
         "currency": quote_ccy, "pe": pe, "pe_src": pe_src,
         "pe_worst": bool(loss_making), "peg": peg, "ev_ebitda": ev_ebitda,
         "ev_worst": ev_negative, "ps": ps, "low52": low52,
-        "pct_above_low": pct_above_low, "risk": ", ".join(risk),
+        "pct_above_low": pct_above_low, "pct_below_high": pct_below_high, "risk": ", ".join(risk),
+        "red_flag": any(x == "loss-making" or x.startswith("debt/equity") for x in risk),
     }
 
 
@@ -350,19 +370,54 @@ def score_universe(rows):
     return df
 
 
-def wilder_rsi(closes, period=RSI_PERIOD):
-    """Same as TradingView ta.rsi (RMA seeded with SMA)."""
+def _rsi_value(avg_g, avg_l):
+    return 100.0 if avg_l == 0 else 100 - 100 / (1 + avg_g / avg_l)
+
+
+def rsi_series(closes, period=RSI_PERIOD):
+    """Daily RSI values, same as TradingView ta.rsi (RMA seeded with SMA)."""
     delta = np.diff(np.asarray(closes, dtype=float))
     if len(delta) < period:
-        return None
+        return []
     gains, losses = np.clip(delta, 0, None), np.clip(-delta, 0, None)
     avg_g, avg_l = gains[:period].mean(), losses[:period].mean()
+    out = [_rsi_value(avg_g, avg_l)]
     for i in range(period, len(delta)):
         avg_g = (avg_g * (period - 1) + gains[i]) / period
         avg_l = (avg_l * (period - 1) + losses[i]) / period
-    if avg_l == 0:
-        return 100.0
-    return 100 - 100 / (1 + avg_g / avg_l)
+        out.append(_rsi_value(avg_g, avg_l))
+    return out
+
+
+def wilder_rsi(closes, period=RSI_PERIOD):
+    s = rsi_series(closes, period)
+    return s[-1] if s else None
+
+
+def completed_closes(closes, market):
+    """Drop today's still-forming daily bar so RSI reflects the last full session."""
+    if closes is None or not len(closes):
+        return closes
+    last = closes.index[-1]
+    if not hasattr(last, "date"):
+        return closes
+    now = datetime.now(ZoneInfo(MARKET_TZ.get(market, "UTC")))
+    if last.date() == now.date() and (now.hour, now.minute) < MARKET_CLOSE.get(market, (24, 0)):
+        return closes.iloc[:-1]
+    return closes
+
+
+def technicals(closes):
+    out = {"rsi": None, "rsi_prev": None, "rsi_prev2": None, "rsi_low": None,
+           "rebound": None, "above_dma200": None}
+    if closes is None or len(closes) < RSI_PERIOD + 3:
+        return out
+    s = rsi_series(closes)
+    low = min(s[-(REVERSAL_LOOKBACK + 1):])
+    out.update(rsi=s[-1], rsi_prev=s[-2], rsi_prev2=s[-3], rsi_low=low, rebound=s[-1] - low)
+    if len(closes) >= DMA_DAYS:
+        out["above_dma200"] = bool(float(closes.iloc[-1]) > float(closes.iloc[-DMA_DAYS:].mean()))
+    return out
 
 
 # ----------------------------------------------------------------- formatting
@@ -385,17 +440,35 @@ def metric_bits(r):
     return " · ".join(b for b in bits if b)
 
 
-def rsi_bit(rsi):
+def rsi_bit(rsi, prev=None):
     if rsi is None or pd.isna(rsi):
         return "RSI –"
+    arrow = "" if prev is None or pd.isna(prev) else ("↑" if rsi > prev else "↓")
     mark = "🔻" if rsi < STOCK_RSI_OVERSOLD else ("🔺" if rsi > STOCK_RSI_OVERBOUGHT else "")
-    return f"RSI {rsi:.0f}{mark}"
+    return f"RSI {rsi:.0f}{arrow}{mark}"
+
+
+def trend_tag(r, long=True):
+    v = r.above_dma200
+    if v is None or pd.isna(v):
+        return ""
+    if bool(v):
+        return "📈 Uptrend pullback" if long else "📈"
+    return "📉 Downtrend rebound" if long else "📉"
+
+
+def tier_line(t, r, held):
+    tag = " 💼" if t in held else ""
+    line = (f"• <b>{esc(t)}</b>{tag} · score {f(r.score, 0)} · {rsi_bit(r.rsi, r.rsi_prev)}"
+            f" · low {f(r.rsi_low, 0)} (+{f(r.rebound, 0)})")
+    detail = " · ".join(x for x in (metric_bits(r), trend_tag(r)) if x)
+    return line + f"\n    {detail}" + risk_line(r)
 
 
 def stock_line(prefix, ticker, r, held, extra="", show_score=True):
     tag = " 💼" if ticker in held else ""
     score = f" · score {f(r.score, 0)}" if show_score else ""
-    line = f"{prefix} <b>{esc(ticker)}</b>{tag}{score} · {rsi_bit(r.rsi)} · {metric_bits(r)}"
+    line = f"{prefix} <b>{esc(ticker)}</b>{tag}{score} · {rsi_bit(r.rsi, r.rsi_prev)} · {metric_bits(r)}"
     return line + (f" · {extra}" if extra else "")
 
 
@@ -440,12 +513,14 @@ def write_step_summary(market, df, crypto_rows):
     if not path:
         return
     out = [f"## Valuation ranking – {MARKET_LABEL.get(market, market)}", "",
-           "| # | Ticker | Score | RSI | P/E | PEG | EV/EBITDA | P/S | % above 52W low | High risk | Category |",
-           "|---|---|---|---|---|---|---|---|---|---|---|"]
+           "| # | Ticker | Score | Tier | RSI | Prev | 10d low | 200DMA | P/E | PEG | EV/EBITDA | P/S | % above 52W low | High risk | Category |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if df is not None:
         for i, (t, r) in enumerate(df.sort_values("score", na_position="last").iterrows(), 1):
             pe = f(r.pe) + (f" ({r.pe_src})" if pd.notna(r.pe) else "") if not r.pe_worst else "loss"
-            out.append(f"| {i} | {t} | {f(r.score, 0)} | {f(r.rsi, 0)} | {pe} | {f(r.peg, 2)} | "
+            dma = "–" if r.above_dma200 is None or pd.isna(r.above_dma200) else ("above" if bool(r.above_dma200) else "below")
+            out.append(f"| {i} | {t} | {f(r.score, 0)} | {r.get('tier', '') or '–'} | {f(r.rsi, 0)} | {f(r.rsi_prev, 0)} | "
+                       f"{f(r.rsi_low, 0)} | {dma} | {pe} | {f(r.peg, 2)} | "
                        f"{'neg' if r.ev_worst else f(r.ev_ebitda)} | {f(r.ps)} | "
                        f"{f(r.pct_above_low)} | {r.risk or '–'} | {r.category} |")
     if crypto_rows:
@@ -492,7 +567,7 @@ def run_stocks(items, held):
         row = valuation_row(item, info)
         closes = fetch_closes(item.yahoo)
         time.sleep(SLEEP_BETWEEN_CALLS)
-        row["rsi"] = wilder_rsi(closes) if closes is not None else None
+        row.update(technicals(completed_closes(closes, item.market)))
         rows.append(row)
         print(f"  {item.ticker:<12} ok  RSI {f(row['rsi'])}")
     if not rows:
@@ -502,33 +577,61 @@ def run_stocks(items, held):
 
     lines = []
     scored = df[df["score"].notna()]
-    rsi = pd.to_numeric(scored["rsi"], errors="coerce")
-    picks = scored[(scored["score"] <= CHEAP_MAX_SCORE) & (rsi < STOCK_RSI_OVERSOLD)]
-    picks = picks.assign(_rsi=rsi).sort_values("_rsi").head(TOP_PICKS)
-    lines.append(f"\n<b>🎯 Cheap + oversold · score ≤ {CHEAP_MAX_SCORE:.0f}, RSI below {STOCK_RSI_OVERSOLD}</b>")
-    lines += [stock_line("•", t, r, held) + risk_line(r) for t, r in picks.iterrows()] or ["None today"]
+    num = lambda c: pd.to_numeric(scored[c], errors="coerce")
+    rsi, prev, prev2, low = num("rsi"), num("rsi_prev"), num("rsi_prev2"), num("rsi_low")
+    swing = ~scored["long_term"].astype(bool)            # long-term names have their own section
+    cheap = (scored["score"] <= CHEAP_MAX_SCORE) & swing
+    clean = ~scored["red_flag"].astype(bool)
+    confirmed = cheap & clean & (low < STOCK_RSI_OVERSOLD) & (rsi >= STOCK_RSI_OVERSOLD) & (rsi > prev)
+    early = (cheap & clean & ~confirmed & (rsi <= STOCK_RSI_OVERSOLD) & (rsi > prev) & (prev > prev2)
+             & ((rsi - low) >= EARLY_MIN_REBOUND))
+    waiting = cheap & ~confirmed & ~early & (rsi < STOCK_RSI_OVERSOLD)
+    df["tier"] = ""
+    for name, mask in (("confirmed", confirmed), ("early", early), ("waiting", waiting)):
+        df.loc[mask[mask].index, "tier"] = name
 
-    mega = df[df["mega"]]
-    if len(mega):
-        lines.append(f"\n<b>⭐ Mega · cheap valuation OR near 52W low</b>")
+    tiers = (
+        (confirmed, "🔥 Reversal confirmed · buy zone", "rebound", False),
+        (early, "🟠 Early reversal · watch closely", "rebound", False),
+        (waiting, "👀 Cheap + oversold · wait", "rsi", True),
+    )
+    for mask, title, sort_col, ascending in tiers:
+        picks = scored[mask].sort_values(sort_col, ascending=ascending).head(TOP_PICKS)
+        lines.append(f"\n<b>{title}</b>")
+        if mask is waiting:
+            lines += [stock_line("•", t, r, held, trend_tag(r, long=False)) + risk_line(r)
+                      for t, r in picks.iterrows()] or ["None today"]
+        else:
+            lines += [tier_line(t, r, held) for t, r in picks.iterrows()] or ["None today"]
+
+    lt = df[df["long_term"].astype(bool)]
+    if len(lt):
+        lines.append("\n<b>⭐ Long-term · most beaten down first</b>")
+        lines.append(f"<i>↘️ {LT_DRAWDOWN_PCT:.0f}%+ below 52W high · 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low"
+                     f" · 🔻 RSI below {STOCK_RSI_OVERSOLD} · ✅ score ≤ {CHEAP_MAX_SCORE:.0f}</i>")
         hits = []
-        for t, r in mega.sort_values("score", na_position="last").iterrows():
-            cheap = pd.notna(r.score) and r.score <= CHEAP_MAX_SCORE
-            near_low = pd.notna(r.pct_above_low) and r.pct_above_low <= NEAR_52W_LOW_PCT
-            if cheap or near_low:
-                why = []
-                if cheap:
-                    why.append(f"✅ Cheap valuation · score {f(r.score, 0)}")
-                if near_low:
-                    why.append(f"📉 Near 52W low · {f(r.pct_above_low, 0)}% above")
-                hits.append(stock_line("•", t, r, held, show_score=False)
-                            + "".join(f"\n    {w}" for w in why) + risk_line(r))
-        lines += hits or ["None today"]
-
-    cheapest = scored[~scored["mega"]].sort_values("score").head(TOP_N)
-    lines.append(f"\n<b>🟢 Cheapest {len(cheapest)}</b>")
-    lines += [stock_line(f"{i}.", t, r, held) + risk_line(r)
-              for i, (t, r) in enumerate(cheapest.iterrows(), 1)] or ["No scored stocks"]
+        for t, r in lt.iterrows():
+            why = []
+            if pd.notna(r.pct_below_high) and r.pct_below_high >= LT_DRAWDOWN_PCT:
+                why.append(f"↘️ {LT_DRAWDOWN_PCT:.0f}%+ off high")
+            if pd.notna(r.pct_above_low) and r.pct_above_low <= NEAR_52W_LOW_PCT:
+                why.append("📉 near 52W low")
+            if pd.notna(r.rsi) and r.rsi < STOCK_RSI_OVERSOLD:
+                why.append("🔻 oversold")
+            if pd.notna(r.score) and r.score <= CHEAP_MAX_SCORE:
+                why.append("✅ cheap")
+            if why:
+                df.loc[t, "tier"] = f"long-term {len(why)}/4"
+                depth = r.pct_below_high if pd.notna(r.pct_below_high) else 0
+                hits.append((len(why), depth, t, r, why))
+        hits.sort(key=lambda h: (-h[0], -h[1]))
+        for n, _, t, r, why in hits:
+            tag = " 💼" if t in held else ""
+            lines.append(f"• <b>{esc(t)}</b>{tag} · {f(r.pct_below_high, 0)}% below high · "
+                         f"{rsi_bit(r.rsi, r.rsi_prev)} · score {f(r.score, 0)}"
+                         f"\n    {n}/4: " + " · ".join(why) + risk_line(r))
+        if not hits:
+            lines.append("None beaten down today")
 
     sell = [stock_line("•", t, r, set(), "expensive")
             for t, r in scored.sort_values("score", ascending=False).iterrows()
@@ -584,7 +687,7 @@ def main():
     if stocks_open:
         print(f"Scoring {len(lists[market])} {market} stocks...")
         msg.append(f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list</i>")
-        msg.append(f"<i>RSI(14, 1D): 🔻 below {STOCK_RSI_OVERSOLD} oversold · 🔺 above {STOCK_RSI_OVERBOUGHT} overbought</i>")
+        msg.append(f"<i>RSI(14, 1D) at last close · ↑↓ vs day before · 🔻 below {STOCK_RSI_OVERSOLD} · 🔺 above {STOCK_RSI_OVERBOUGHT}</i>")
         df, miss, result = run_stocks(lists[market], held[market])
         missing += miss
         if result:
@@ -605,6 +708,11 @@ def main():
     if has_holdings:
         msg.append("\n<b>🔴 Bought · consider selling</b>")
         msg += sell_lines or ["Nothing expensive yet"]
+    if stocks_open and df is not None:
+        msg.append(f"\n<i>🔥 RSI dipped below {STOCK_RSI_OVERSOLD} in last {REVERSAL_LOOKBACK} days, now back above and rising"
+                   f" · 🟠 still below but up 2 days, {EARLY_MIN_REBOUND}+ off the low"
+                   f" · 👀 oversold, not turning yet</i>")
+        msg.append("<i>📈 above 200-day average → normal size · 📉 below → smaller size</i>")
     if any("High risk" in line for line in msg):
         msg.append("\n<i>⚠️ High risk = loss-making, beta ≥ 2, small cap, debt > 2x equity "
                    "or listed under 1 year → keep the position small</i>")
