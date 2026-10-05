@@ -429,6 +429,13 @@ def esc(s):
     return html.escape(str(s), quote=False)
 
 
+def label(ticker, name=None):
+    """Company / coin name first, then its code."""
+    if name and str(name).strip() and str(name) != str(ticker):
+        return f"<b>{esc(name)}</b> ({esc(ticker)})"
+    return f"<b>{esc(ticker)}</b>"
+
+
 def metric_bits(r):
     bits = [f"P/E {f(r.pe)}" if pd.notna(r.pe) else ("Loss-making" if r.pe_worst else None)]
     if pd.notna(r.peg):
@@ -459,7 +466,7 @@ def trend_tag(r, long=True):
 
 def tier_line(t, r, held):
     tag = " 💼" if t in held else ""
-    line = (f"• <b>{esc(t)}</b>{tag} · score {f(r.score, 0)} · {rsi_bit(r.rsi, r.rsi_prev)}"
+    line = (f"• {label(t, r['name'])}{tag} · score {f(r.score, 0)} · {rsi_bit(r.rsi, r.rsi_prev)}"
             f" · low {f(r.rsi_low, 0)} (+{f(r.rebound, 0)})")
     detail = " · ".join(x for x in (metric_bits(r), trend_tag(r)) if x)
     return line + f"\n    {detail}" + risk_line(r)
@@ -468,7 +475,7 @@ def tier_line(t, r, held):
 def stock_line(prefix, ticker, r, held, extra="", show_score=True):
     tag = " 💼" if ticker in held else ""
     score = f" · score {f(r.score, 0)}" if show_score else ""
-    line = f"{prefix} <b>{esc(ticker)}</b>{tag}{score} · {rsi_bit(r.rsi, r.rsi_prev)} · {metric_bits(r)}"
+    line = f"{prefix} {label(ticker, r['name'])}{tag}{score} · {rsi_bit(r.rsi, r.rsi_prev)} · {metric_bits(r)}"
     return line + (f" · {extra}" if extra else "")
 
 
@@ -627,7 +634,7 @@ def run_stocks(items, held):
         hits.sort(key=lambda h: (-h[0], -h[1]))
         for n, _, t, r, why in hits:
             tag = " 💼" if t in held else ""
-            lines.append(f"• <b>{esc(t)}</b>{tag} · {f(r.pct_below_high, 0)}% below high · "
+            lines.append(f"• {label(t, r['name'])}{tag} · {f(r.pct_below_high, 0)}% below high · "
                          f"{rsi_bit(r.rsi, r.rsi_prev)} · score {f(r.score, 0)}"
                          f"\n    {n}/4: " + " · ".join(why) + risk_line(r))
         if not hits:
@@ -648,16 +655,16 @@ def run_crypto(items, held):
         if rsi is None:
             missing.append(item.ticker)
             continue
-        rows.append({"ticker": item.ticker, "rsi": rsi, "price": float(closes.iloc[-1])})
+        rows.append({"ticker": item.ticker, "name": item.name, "rsi": rsi, "price": float(closes.iloc[-1])})
         print(f"  {item.ticker:<12} RSI {rsi:.1f}")
     rows.sort(key=lambda c: c["rsi"])
     lines = [f"\n<b>🪙 Crypto · RSI(14, 1D) below {CRYPTO_RSI_BUY}</b>"]
     buys = [c for c in rows if c["rsi"] < CRYPTO_RSI_BUY]
-    lines += [f"• <b>{esc(c['ticker'])}</b>{' 💼' if c['ticker'] in held else ''}"
+    lines += [f"• {label(c['ticker'], c['name'])}{' 💼' if c['ticker'] in held else ''}"
               f" · RSI {f(c['rsi'])} · ${f(c['price'], 4 if c['price'] < 1 else 2)}" for c in buys]
     if not buys:
-        lines.append("None today" + (f" · lowest {rows[0]['ticker']} {f(rows[0]['rsi'])}" if rows else ""))
-    sell = [f"• <b>{esc(c['ticker'])}</b> · RSI {f(c['rsi'])}"
+        lines.append("None today" + (f" · lowest {label(rows[0]['ticker'], rows[0]['name'])} {f(rows[0]['rsi'])}" if rows else ""))
+    sell = [f"• {label(c['ticker'], c['name'])} · RSI {f(c['rsi'])}"
             for c in sorted(rows, key=lambda c: -c["rsi"])
             if c["ticker"] in held and c["rsi"] > CRYPTO_RSI_SELL]
     return rows, missing, lines, sell
