@@ -10,12 +10,13 @@ Rules
      ranked against the other stocks of the same market in the watchlist.
      Metrics: P/E (forward, else TTM), PEG, EV/EBITDA, Price/Sales.
      -> Long-term stocks (Mega, Precision Engineering, or any category marked
-        [LT]) get their own section, most beaten down first. Signals:
+        [LT]) get their own section, cheapest (lowest score) first. Signals:
         20%+ below 52-week high, within 10% of 52-week low, RSI below 35,
         cheap valuation. They are kept out of the swing tiers below.
      -> High-risk names are tagged (loss-making, high beta, small cap,
         heavy debt, listed < 1 year) so the position can be kept small.
      -> Every stock line shows RSI(14) on daily candles (last completed day).
+     -> Every section is sorted by valuation score, cheapest (lowest) first.
      -> Cheap stocks (cheapest third) are tiered by RSI behaviour:
         🔥 reversal confirmed : RSI dipped below 35 in the last 10 days, is back
                                 at/above 35 and rising; no loss / heavy debt
@@ -598,12 +599,12 @@ def run_stocks(items, held):
         df.loc[mask[mask].index, "tier"] = name
 
     tiers = (
-        (confirmed, "🔥 Reversal confirmed · buy zone", "rebound", False),
-        (early, "🟠 Early reversal · watch closely", "rebound", False),
-        (waiting, "👀 Cheap + oversold · wait", "rsi", True),
+        (confirmed, "🔥 Reversal confirmed · buy zone"),
+        (early, "🟠 Early reversal · watch closely"),
+        (waiting, "👀 Cheap + oversold · wait"),
     )
-    for mask, title, sort_col, ascending in tiers:
-        picks = scored[mask].sort_values(sort_col, ascending=ascending).head(TOP_PICKS)
+    for mask, title in tiers:
+        picks = scored[mask].sort_values("score").head(TOP_PICKS)          # cheapest first
         lines.append(f"\n<b>{title}</b>")
         if mask is waiting:
             lines += [stock_line("•", t, r, held, trend_tag(r, long=False)) + risk_line(r)
@@ -613,7 +614,7 @@ def run_stocks(items, held):
 
     lt = df[df["long_term"].astype(bool)]
     if len(lt):
-        lines.append("\n<b>⭐ Long-term · most beaten down first</b>")
+        lines.append("\n<b>⭐ Long-term · cheapest first</b>")
         lines.append(f"<i>↘️ {LT_DRAWDOWN_PCT:.0f}%+ below 52W high · 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low"
                      f" · 🔻 RSI below {STOCK_RSI_OVERSOLD} · ✅ score ≤ {CHEAP_MAX_SCORE:.0f}</i>")
         hits = []
@@ -631,7 +632,7 @@ def run_stocks(items, held):
                 df.loc[t, "tier"] = f"long-term {len(why)}/4"
                 depth = r.pct_below_high if pd.notna(r.pct_below_high) else 0
                 hits.append((len(why), depth, t, r, why))
-        hits.sort(key=lambda h: (-h[0], -h[1]))
+        hits.sort(key=lambda h: (h[3].score if pd.notna(h[3].score) else 1e9, -h[0]))   # cheapest first
         for n, _, t, r, why in hits:
             tag = " 💼" if t in held else ""
             lines.append(f"• {label(t, r['name'])}{tag} · {f(r.pct_below_high, 0)}% below high · "
@@ -641,7 +642,7 @@ def run_stocks(items, held):
             lines.append("None beaten down today")
 
     sell = [stock_line("•", t, r, set(), "expensive")
-            for t, r in scored.sort_values("score", ascending=False).iterrows()
+            for t, r in scored.sort_values("score").iterrows()
             if t in held and r.score >= HIGH_VAL_MIN_SCORE]
     return df, missing, (lines, sell)
 
