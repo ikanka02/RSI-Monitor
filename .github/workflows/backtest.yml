@@ -25,6 +25,7 @@ jobs:
           BT_START: "2026-07-01"
           BT_END: "2026-09-30"
           BT_MARKET: "IN"
+          BT_LT_EXTRA: "SAILIFE,SUDEEPPHRM,INOXINDIA,GRAVITA,GRWRHITECH,MOTHERSON,SUNDRMFAST,CARBORUNIV,INDOMIM,CARTRADE,MINDACORP,INDGN,NAM-INDIA"
 
       - uses: actions/upload-artifact@v4
         if: always()
