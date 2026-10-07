@@ -197,6 +197,4 @@ HYPE - Hyperliquid
 
 Bought :
 ---------
-MU - Micron Technology
 XLM - Stellar
-GOOGL - Alphabet
