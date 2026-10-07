@@ -40,6 +40,7 @@ END = os.getenv("BT_END", "2026-09-30")
 HIST_START = "2025-03-01"
 MARKET = os.getenv("BT_MARKET", "US").upper()
 BENCH, BENCH_NAME, CCY = {"US": ("SPY", "S&P 500", "$"), "IN": ("^NSEI", "Nifty 50", "₹")}[MARKET]
+LT_EXTRA = [t.strip().upper() for t in os.getenv("BT_LT_EXTRA", "").split(",") if t.strip()]   # test-only long-term
 LT_MIN = (2, 3)
 QTR_LAG_DAYS = int(os.getenv("BT_QTR_LAG", "60"))   # results assumed public 60 days after quarter end
 STALE_DAYS = 200                                    # ignore results older than this
@@ -313,6 +314,11 @@ def trade_rows(df, rows):
 def main():
     lists, _ = va.load_watchlist()
     items = lists[MARKET]
+    for t in LT_EXTRA:
+        if t in items and not items[t].is_long_term:
+            items[t].categories.append("[LT] backtest")
+    if any(t not in items for t in LT_EXTRA):
+        print(f"  ! not in the {MARKET} list: {[t for t in LT_EXTRA if t not in items]}")
     print(f"Snapshot of fundamentals for {len(items)} {MARKET} stocks...")
     rows, fund = snapshot(items)
     tickers = list(rows)
@@ -387,6 +393,9 @@ def main():
            "*Today's* = today's fundamentals scaled by price (look-ahead).",
            f"Point-in-time coverage: {covered} of {len(tickers)} stocks; 80%+ of stocks scored from "
            f"{full_from.date() if full_from is not None else 'never'}.", "",
+           *([f"Treated as long-term for this test: {', '.join(t for t in LT_EXTRA if t in tickers)}"
+              + (f" (no data: {', '.join(t for t in LT_EXTRA if t not in tickers)})"
+                 if any(t not in tickers for t in LT_EXTRA) else ""), ""] if LT_EXTRA else []),
            "### Main rules", head, "|---|---|---|---|---|---|---|---|"]
     for name, _, _ in main_rules:
         for mode in MODES:
