@@ -54,6 +54,7 @@ WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 CHEAP_MAX_SCORE = 33.3        # "cheap" at or below this score (cheapest third)
 NEAR_52W_LOW_PCT = 10.0       # long-term: "near low" within this % of 52W low
 LT_DRAWDOWN_PCT = 20.0        # long-term: "beaten down" at 20%+ below 52W high
+LT_BUY_SIGNALS = 3            # long-term buy zone: 3+ of the 4 signals (backtest: 2+ lagged the S&P)
 LONG_TERM_CATEGORIES = ("mega", "precision engineering")   # category name starts with
 LT_MARKER = "[lt]"            # or put [LT] in any category heading, e.g. "AI COOLING [LT] :"
 HIGH_VAL_MIN_SCORE = 66.7     # Bought stock flagged at or above this score
@@ -614,9 +615,9 @@ def run_stocks(items, held):
 
     lt = df[df["long_term"].astype(bool)]
     if len(lt):
-        lines.append("\n<b>⭐ Long-term · cheapest first</b>")
+        lines.append(f"\n<b>⭐ Long-term · {LT_BUY_SIGNALS}+ of 4 signals · buy zone</b>")
         lines.append(f"<i>↘️ {LT_DRAWDOWN_PCT:.0f}%+ below 52W high · 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low"
-                     f" · 🔻 RSI below {STOCK_RSI_OVERSOLD} · ✅ score ≤ {CHEAP_MAX_SCORE:.0f}</i>")
+                     f" · 🔻 RSI below {STOCK_RSI_OVERSOLD} · ✅ score ≤ {CHEAP_MAX_SCORE:.0f} · cheapest first</i>")
         hits = []
         for t, r in lt.iterrows():
             why = []
@@ -633,13 +634,19 @@ def run_stocks(items, held):
                 depth = r.pct_below_high if pd.notna(r.pct_below_high) else 0
                 hits.append((len(why), depth, t, r, why))
         hits.sort(key=lambda h: (h[3].score if pd.notna(h[3].score) else 1e9, -h[0]))   # cheapest first
-        for n, _, t, r, why in hits:
+
+        def lt_line(n, t, r, why):
             tag = " 💼" if t in held else ""
-            lines.append(f"• {label(t, r['name'])}{tag} · {f(r.pct_below_high, 0)}% below high · "
-                         f"{rsi_bit(r.rsi, r.rsi_prev)} · score {f(r.score, 0)}"
-                         f"\n    {n}/4: " + " · ".join(why) + risk_line(r))
-        if not hits:
-            lines.append("None beaten down today")
+            return (f"• {label(t, r['name'])}{tag} · {f(r.pct_below_high, 0)}% below high · "
+                    f"{rsi_bit(r.rsi, r.rsi_prev)} · score {f(r.score, 0)}"
+                    f"\n    {n}/4: " + " · ".join(why) + risk_line(r))
+
+        buy = [lt_line(n, t, r, why) for n, _, t, r, why in hits if n >= LT_BUY_SIGNALS]
+        watch = [lt_line(n, t, r, why) for n, _, t, r, why in hits if n < LT_BUY_SIGNALS]
+        lines += buy or ["None today"]
+        if watch:
+            lines.append(f"\n<b>⭐ Long-term · 1–{LT_BUY_SIGNALS - 1} of 4 · watch</b>")
+            lines += watch
 
     sell = [stock_line("•", t, r, set(), "expensive")
             for t, r in scored.sort_values("score").iterrows()
