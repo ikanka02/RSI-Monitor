@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Backtest of the Cheap Valuations rules on the US watchlist, last two quarters.
+Backtest of the Cheap Valuations rules on the US watchlist (v2).
 
 Rules replayed day by day (signal at a day's close, trade at the next day's open,
 same as the live alert that runs at the open on the previous close):
@@ -10,18 +10,20 @@ same as the live alert that runs at the open on the previous close):
                              row, 3+ points off its 10-day low, no red flag
   C  ⭐ Long-term          : long-term stock with >= 2 of the 4 beaten-down signals
   D  ⭐ Long-term (strict) : same, >= 3 of 4 signals
-Each buy puts $1 in. Swing sell rule = the live "Bought" rule: score >= 67
-(expensive), sold at the next open. A2 = same buys as A, also sold when RSI > 65.
-Long-term buys are held (selling them on score would make them churn, because a
-long-term name can be beaten down and still expensive). Anything still held is
-valued at the last day's close.
+Each buy puts $1 in. A and B sell with the live "Bought" rule (score >= 67);
+long-term buys are held. Anything still held is valued at the last day's close.
+The 🔥 buys are also replayed with other sell rules (RSI, profit target,
+trailing stop, time limit) to see which exit works best.
 Benchmark: the same $1, same days, in the S&P 500 (SPY).
 
-Limitation: Yahoo only gives today's fundamentals, so past valuation scores are
-rebuilt by scaling today's P/E, PEG, EV/EBITDA and P/S with each day's price.
+Past valuation scores are rebuilt two ways:
+  Today's        today's P/E, PEG, EV/EBITDA, P/S scaled by each day's price.
+                 Has look-ahead: it uses earnings that were not known yet.
+  Point-in-time  trailing-12-month P/E, EV/EBITDA and P/S from the quarterly
+                 results already published on that day (a quarter counts from
+                 60 days after it ends). No PEG. No look-ahead on earnings.
 """
 import os
-import sys
 import time
 import warnings
 from datetime import date, timedelta
@@ -37,10 +39,38 @@ END = os.getenv("BT_END", "2026-09-30")
 HIST_START = "2025-03-01"
 BENCH = "SPY"
 LT_MIN = (2, 3)
+QTR_LAG_DAYS = int(os.getenv("BT_QTR_LAG", "60"))   # results assumed public 60 days after quarter end
+STALE_DAYS = 200                                    # ignore results older than this
+QTR_ROWS = {
+    "ni": ("Net Income Common Stockholders", "Net Income",
+           "Net Income From Continuing Operation Net Minority Interest"),
+    "rev": ("Total Revenue", "Operating Revenue"),
+    "ebitda": ("EBITDA", "Normalized EBITDA"),
+}
+SWING_EXITS = [
+    ("Score ≥ 67 (current rule)", {"score": True}),
+    ("RSI above 65", {"rsi": 65}),
+    ("RSI above 70", {"rsi": 70}),
+    ("+20% profit target", {"target": 0.20}),
+    ("15% trailing stop", {"trail": 0.15}),
+    ("Sell after 90 days", {"max_days": 90}),
+]
+HOLD = {}
+MODES = ("Point-in-time", "Today's")
+
+
+# ------------------------------------------------------------------ data
+def fundamentals(info):
+    g = lambda k: va._num(info.get(k))
+    quote, fin = info.get("currency"), info.get("financialCurrency")
+    fx = 1.0 if (not quote or not fin or quote == fin) else va.fx_rate(fin, quote)
+    debt, cash = g("totalDebt") or 0.0, g("totalCash") or 0.0
+    return {"mcap": g("marketCap"), "fx": fx,
+            "net_debt": (debt - cash) * fx if fx else None}
 
 
 def snapshot(items):
-    rows = {}
+    rows, fund = {}, {}
     for t, item in items.items():
         info = va.fetch_info(item.yahoo)
         time.sleep(0.3)
@@ -48,7 +78,36 @@ def snapshot(items):
             print(f"  ! no fundamentals for {t}")
             continue
         rows[t] = va.valuation_row(item, info)
-    return rows
+        fund[t] = fundamentals(info)
+    return rows, fund
+
+
+def fetch_quarterly(symbol, retries=3):
+    """Quarterly net income, revenue and EBITDA (financial currency), oldest first."""
+    for attempt in range(retries):
+        try:
+            q = yf.Ticker(symbol).quarterly_income_stmt
+            if q is not None and not q.empty:
+                cols = {}
+                for key, names in QTR_ROWS.items():
+                    hit = next((n for n in names if n in q.index), None)
+                    if hit is not None:
+                        s = q.loc[hit]
+                        if isinstance(s, pd.DataFrame):
+                            s = s.iloc[0]
+                        cols[key] = pd.to_numeric(s, errors="coerce")
+                if cols:
+                    df = pd.DataFrame(cols)
+                    idx = pd.to_datetime(df.index)
+                    if getattr(idx, "tz", None) is not None:
+                        idx = idx.tz_localize(None)
+                    df.index = idx
+                    return df.sort_index()
+        except Exception as exc:
+            print(f"  ! {symbol} quarterly: {type(exc).__name__}: {exc}")
+        if attempt < retries - 1:
+            time.sleep(5 * (2 ** attempt))
+    return None
 
 
 def download(symbols):
@@ -62,6 +121,7 @@ def download(symbols):
     return opn, close
 
 
+# ------------------------------------------------------------- scoring
 def rsi_frame(close):
     out = pd.DataFrame(index=close.index, columns=close.columns, dtype=float)
     for c in close.columns:
@@ -72,23 +132,22 @@ def rsi_frame(close):
     return out
 
 
-def score_frame(close, rows):
-    tickers = list(close.columns)
-    ref = close.ffill().iloc[-1]
-    ratio = close / ref
-    has_price = close.notna()
+def tile(series, like):
+    return pd.DataFrame(np.tile(series.reindex(like.columns).values, (len(like), 1)),
+                        index=like.index, columns=like.columns)
+
+
+def composite(parts, has_price):
+    """Percentile-rank each metric across stocks per day (0 cheapest), then average."""
     stacks = []
-    for metric, worst in (("pe", "pe_worst"), ("peg", None), ("ev_ebitda", "ev_worst"), ("ps", None)):
-        base = pd.Series({t: va._num(rows[t][metric]) for t in tickers}, dtype=float)
-        base = base.where(base > 0)
-        vals = ratio.mul(base, axis=1)
+    for vals, worst in parts:
+        vals = vals.where(vals > 0)
         n = vals.notna().sum(axis=1)
-        rank = vals.rank(axis=1, method="average")
-        pct = rank.sub(1).div((n - 1).where(n > 1), axis=0)
-        pct = pct.mask(vals.notna() & pd.DataFrame({c: n == 1 for c in tickers}), 0.5)
-        if worst:
-            flag = pd.Series({t: bool(rows[t][worst]) for t in tickers})
-            pct = pct.mask(has_price & flag, 1.0)
+        pct = vals.rank(axis=1, method="average").sub(1).div((n - 1).where(n > 1), axis=0)
+        single = vals.notna() & np.tile((n == 1).values[:, None], (1, vals.shape[1]))
+        pct = pct.mask(single, 0.5)
+        if worst is not None:
+            pct = pct.mask(has_price & worst.fillna(False).astype(bool), 1.0)
         stacks.append(pct.values.astype(float))
     arr = np.stack(stacks)
     count = (~np.isnan(arr)).sum(axis=0)
@@ -96,31 +155,117 @@ def score_frame(close, rows):
         warnings.simplefilter("ignore", category=RuntimeWarning)
         mean = np.nanmean(arr, axis=0) * 100
     mean[count < va.MIN_METRICS] = np.nan
-    return pd.DataFrame(mean, index=close.index, columns=tickers)
+    return pd.DataFrame(mean, index=has_price.index, columns=has_price.columns)
 
 
-def simulate(name, entry, sell, opn, close, days, all_days, bench_open, bench_close):
-    sell = sell.fillna(False)
+def score_today(close, rows):
+    tickers = list(close.columns)
+    ratio = close / close.ffill().iloc[-1]
+    parts = []
+    for metric, worst in (("pe", "pe_worst"), ("peg", None), ("ev_ebitda", "ev_worst"), ("ps", None)):
+        base = pd.Series({t: va._num(rows[t][metric]) for t in tickers}, dtype=float)
+        flag = tile(pd.Series({t: bool(rows[t][worst]) for t in tickers}), close) if worst else None
+        parts.append((ratio.mul(base, axis=1), flag))
+    return composite(parts, close.notna())
+
+
+def ttm_frame(quarterly, key, index, fx):
+    out = pd.DataFrame(np.nan, index=index, columns=list(quarterly), dtype=float)
+    for t, q in quarterly.items():
+        if q is None or key not in q or not fx.get(t):
+            continue
+        s = q[key].dropna()
+        if s.empty:
+            continue
+        known = s.index + pd.Timedelta(days=QTR_LAG_DAYS)
+        vals = []
+        for d in index:
+            avail = s[known <= d]
+            if len(avail) >= 2 and (d - avail.index[-1]).days <= STALE_DAYS:
+                last = avail.iloc[-4:]
+                vals.append(float(last.sum()) * 4 / len(last) * fx[t])   # annualise if < 4 quarters
+            else:
+                vals.append(np.nan)
+        out[t] = vals
+    return out
+
+
+def score_pit(close, fund, quarterly):
+    tickers = list(close.columns)
+    mcap = (close / close.ffill().iloc[-1]).mul(pd.Series({t: fund[t]["mcap"] for t in tickers}, dtype=float), axis=1)
+    fx = {t: fund[t]["fx"] for t in tickers}
+    q = {t: quarterly.get(t) for t in tickers}
+    ni, rev, ebitda = (ttm_frame(q, k, close.index, fx) for k in ("ni", "rev", "ebitda"))
+    ev = mcap.add(pd.Series({t: fund[t]["net_debt"] for t in tickers}, dtype=float), axis=1)
+    parts = [((mcap / ni).where(ni > 0), ni <= 0),
+             ((ev / ebitda).where(ebitda > 0), ebitda <= 0),
+             ((mcap / rev).where(rev > 0), None)]
+    return composite(parts, close.notna()), ni
+
+
+def build_signals(close, rsi, score, red, lt):
+    prev, prev2 = rsi.shift(1), rsi.shift(2)
+    low = rsi.rolling(va.REVERSAL_LOOKBACK + 1, min_periods=va.REVERSAL_LOOKBACK + 1).min()
+    hi = close.rolling(252, min_periods=1).max()
+    lo = close.rolling(252, min_periods=1).min()
+    lt_f = tile(lt, close).astype(bool)
+    swing_ok = ~lt_f & ~red
+    cheap = score <= va.CHEAP_MAX_SCORE
+    confirmed = cheap & swing_ok & (low < va.STOCK_RSI_OVERSOLD) & (rsi >= va.STOCK_RSI_OVERSOLD) & (rsi > prev)
+    early = (cheap & swing_ok & ~confirmed & (rsi <= va.STOCK_RSI_OVERSOLD) & (rsi > prev) & (prev > prev2)
+             & ((rsi - low) >= va.EARLY_MIN_REBOUND))
+    count = (((1 - close / hi) * 100 >= va.LT_DRAWDOWN_PCT).astype(int)
+             + ((close / lo - 1) * 100 <= va.NEAR_52W_LOW_PCT).astype(int)
+             + (rsi < va.STOCK_RSI_OVERSOLD).astype(int) + cheap.astype(int))
+    count = count.where(close.notna(), 0)
+    return {"confirmed": confirmed.fillna(False), "early": early.fillna(False),
+            "lt2": (count >= LT_MIN[0]) & lt_f, "lt3": (count >= LT_MIN[1]) & lt_f,
+            "expensive": (score >= va.HIGH_VAL_MIN_SCORE).fillna(False)}
+
+
+# ----------------------------------------------------------- simulation
+def exit_hit(rule, held, d, c, r, expensive):
+    if rule.get("score") and expensive:
+        return True
+    if rule.get("rsi") is not None and pd.notna(r) and r > rule["rsi"]:
+        return True
+    if pd.notna(c):
+        if rule.get("target") is not None and c / held["buy_px"] - 1 >= rule["target"]:
+            return True
+        if rule.get("trail") is not None and c <= held["peak"] * (1 - rule["trail"]):
+            return True
+    if rule.get("max_days") is not None and (d - held["buy_day"]).days >= rule["max_days"]:
+        return True
+    return False
+
+
+def simulate(entry, rule, expensive, ctx):
+    opn, close, rsi, days, all_days, bench_open, bench_close = ctx
     trades = []
-    pos_in_all = {d: i for i, d in enumerate(all_days)}
+    pos = {d: i for i, d in enumerate(all_days)}
     last_day = days[-1]
     for t in entry.columns:
         held = None
         for d in days:
-            nxt_i = pos_in_all[d] + 1
-            nxt = all_days[nxt_i] if nxt_i < len(all_days) else None
+            i = pos[d] + 1
+            nxt = all_days[i] if i < len(all_days) else None
+            can_trade = nxt is not None and nxt <= last_day
             if held is None:
-                if bool(entry.at[d, t]) and nxt is not None and nxt <= last_day:
+                if can_trade and bool(entry.at[d, t]):
                     px = opn.at[nxt, t]
                     if pd.notna(px) and px > 0:
                         held = {"ticker": t, "signal": d, "buy_day": nxt, "buy_px": float(px),
-                                "bench_buy": float(bench_open.at[nxt])}
-            elif d >= held["buy_day"] and bool(sell.at[d, t]) and nxt is not None and nxt <= last_day:
-                px = opn.at[nxt, t]
-                if pd.notna(px):
-                    held.update(sell_day=nxt, sell_px=float(px), bench_sell=float(bench_open.at[nxt]), open=False)
-                    trades.append(held)
-                    held = None
+                                "peak": float(px), "bench_buy": float(bench_open.at[nxt])}
+            elif d >= held["buy_day"]:
+                c = close.at[d, t]
+                if pd.notna(c):
+                    held["peak"] = max(held["peak"], float(c))
+                if can_trade and exit_hit(rule, held, d, c, rsi.at[d, t], bool(expensive.at[d, t])):
+                    px = opn.at[nxt, t]
+                    if pd.notna(px):
+                        held.update(sell_day=nxt, sell_px=float(px), bench_sell=float(bench_open.at[nxt]), open=False)
+                        trades.append(held)
+                        held = None
         if held is not None:
             px = close[t].loc[:last_day].dropna()
             held.update(sell_day=last_day, sell_px=float(px.iloc[-1]),
@@ -132,55 +277,42 @@ def simulate(name, entry, sell, opn, close, days, all_days, bench_open, bench_cl
     df["value"] = df["sell_px"] / df["buy_px"]
     df["bench_value"] = df["bench_sell"] / df["bench_buy"]
     df["days"] = [(pd.Timestamp(s) - pd.Timestamp(b)).days for s, b in zip(df["sell_day"], df["buy_day"])]
-    df["strategy"] = name
-    return df
+    return df.drop(columns="peak")
 
 
+# -------------------------------------------------------------- report
 def money(x):
-    return f"${x:,.2f}"
+    return "$" + f"{x:,.2f}"
 
 
 def pct(x):
     return f"{x * 100:+.1f}%"
 
 
-def summarise(name, df, rows):
-    lines = [f"### {name}"]
+def stat_cells(df):
     if df.empty:
-        return lines + ["No buy signals in the period.", ""]
+        return "0 | – | – | – | – | –"
     n = len(df)
-    value, bench = df["value"].sum(), df["bench_value"].sum()
-    wins = (df["value"] > 1).mean()
-    closed = (~df["open"]).sum()
-    lines += [
-        "| Measure | Result |", "|---|---|",
-        f"| Buys ($1 each) | {n} |",
-        f"| Sold by rule / still held | {closed} / {n - closed} |",
-        f"| Invested | {money(n)} |",
-        f"| Worth on {END} | {money(value)} |",
-        f"| Profit | {money(value - n)} ({pct(value / n - 1)}) |",
-        f"| Same $ in S&P 500 | {money(bench)} ({pct(bench / n - 1)}) |",
-        f"| Beat S&P 500 by | {pct((value - bench) / n)} |",
-        f"| Winning trades | {wins * 100:.0f}% |",
-        f"| Average trade | {pct(df['value'].mean() - 1)} |",
-        f"| Average holding | {df['days'].mean():.0f} days |",
-        "",
-        "| Stock | Signal | Bought | Sold | Result | S&P same days |",
-        "|---|---|---|---|---|---|",
-    ]
+    v, b = df["value"].sum(), df["bench_value"].sum()
+    return (f"{n} | {money(n)} → {money(v)} | **{pct(v / n - 1)}** | {pct(b / n - 1)} | "
+            f"{(df['value'] > 1).mean() * 100:.0f}% | {df['days'].mean():.0f}")
+
+
+def trade_rows(df, rows):
+    out = []
     for _, r in df.sort_values("buy_day").iterrows():
         nm = rows.get(r.ticker, {}).get("name", r.ticker)
         sold = "held" if r.open else str(pd.Timestamp(r.sell_day).date())
-        lines.append(f"| {nm} ({r.ticker}) | {pd.Timestamp(r.signal).date()} | {pd.Timestamp(r.buy_day).date()} | "
-                     f"{sold} | {pct(r.value - 1)} | {pct(r.bench_value - 1)} |")
-    return lines + [""]
+        out.append(f"| {nm} ({r.ticker}) | {pd.Timestamp(r.buy_day).date()} | {sold} | "
+                   f"{pct(r.value - 1)} | {pct(r.bench_value - 1)} |")
+    return out
 
 
 def main():
     lists, _ = va.load_watchlist()
     items = lists["US"]
     print(f"Snapshot of fundamentals for {len(items)} US stocks...")
-    rows = snapshot(items)
+    rows, fund = snapshot(items)
     tickers = list(rows)
     ysym = {t: items[t].yahoo for t in tickers}
     opn, close = download(sorted(set(ysym.values()) | {BENCH}))
@@ -195,58 +327,92 @@ def main():
     opn = pd.DataFrame({t: opn[ysym[t]] for t in tickers})
     close = pd.DataFrame({t: close[ysym[t]] for t in tickers})
 
+    print("Quarterly results...")
+    quarterly = {}
+    for t in tickers:
+        quarterly[t] = fetch_quarterly(ysym[t])
+        time.sleep(0.3)
+        q = quarterly[t]
+        print(f"  {t:<8} {0 if q is None else len(q)} quarters"
+              + (f" {q.index[0].date()} → {q.index[-1].date()}" if q is not None and len(q) else ""))
+
     rsi = rsi_frame(close)
-    prev, prev2 = rsi.shift(1), rsi.shift(2)
-    low = rsi.rolling(va.REVERSAL_LOOKBACK + 1, min_periods=va.REVERSAL_LOOKBACK + 1).min()
-    score = score_frame(close, rows)
-    hi = close.rolling(252, min_periods=1).max()
-    lo = close.rolling(252, min_periods=1).min()
-
-    lt = pd.Series({t: bool(rows[t]["long_term"]) for t in tickers})
-    red = pd.Series({t: bool(rows[t]["red_flag"]) for t in tickers})
-    swing_ok = ~lt & ~red
-
-    cheap = score <= va.CHEAP_MAX_SCORE
-    confirmed = cheap & swing_ok & (low < va.STOCK_RSI_OVERSOLD) & (rsi >= va.STOCK_RSI_OVERSOLD) & (rsi > prev)
-    early = (cheap & swing_ok & ~confirmed & (rsi <= va.STOCK_RSI_OVERSOLD) & (rsi > prev) & (prev > prev2)
-             & ((rsi - low) >= va.EARLY_MIN_REBOUND))
-    signals = ((1 - close / hi) * 100 >= va.LT_DRAWDOWN_PCT).astype(int) \
-        + ((close / lo - 1) * 100 <= va.NEAR_52W_LOW_PCT).astype(int) \
-        + (rsi < va.STOCK_RSI_OVERSOLD).astype(int) + cheap.astype(int)
-    signals = signals.where(close.notna(), 0)
-    sell = score >= va.HIGH_VAL_MIN_SCORE
-
     all_days = list(cal)
     days = [d for d in all_days if pd.Timestamp(START) <= d <= pd.Timestamp(END)]
-    args = (opn, close, days, all_days, bench_open, bench_close)
-    never = sell & False
-    rsi_exit = sell | (rsi > va.STOCK_RSI_OVERBOUGHT)
-    strategies = [
-        ("A · 🔥 Reversal confirmed (swing) · sell at score ≥ 67", confirmed.fillna(False), sell),
-        ("A2 · 🔥 same buys · sell at score ≥ 67 or RSI > 65", confirmed.fillna(False), rsi_exit),
-        ("B · 🟠 Early reversal (swing) · sell at score ≥ 67", early.fillna(False), sell),
-    ] + [(f"{'C' if k == 2 else 'D'} · ⭐ Long-term, {k}+ of 4 beaten-down signals · held",
-          (signals >= k) & lt, never) for k in LT_MIN]
+    ctx = (opn, close, rsi, days, all_days, bench_open, bench_close)
+    lt = pd.Series({t: bool(rows[t]["long_term"]) for t in tickers})
+    static_loss = tile(pd.Series({t: "loss-making" in rows[t]["risk"] for t in tickers}), close)
+    debt_flag = tile(pd.Series({t: "debt/equity" in rows[t]["risk"] for t in tickers}), close)
 
-    out = [f"## Backtest {START} → {END} · US watchlist ({len(tickers)} stocks)", "",
-           "$1 per buy signal, bought at next day's open, sold at the next open after the sell rule fires; "
-           "anything still held is valued at the last day's close.", ""]
-    all_trades = []
-    for name, mask, exit_rule in strategies:
-        df = simulate(name, mask, exit_rule, *args)
-        out += summarise(name, df, rows)
-        if not df.empty:
-            all_trades.append(df)
+    s_pit, ni = score_pit(close, fund, quarterly)
+    loss_pit = (ni < 0).where(ni.notna(), static_loss).astype(bool)
+    modes = {
+        "Point-in-time": (s_pit, loss_pit | debt_flag),
+        "Today's": (score_today(close, rows), tile(pd.Series({t: bool(rows[t]["red_flag"]) for t in tickers}), close)),
+    }
+    win = s_pit.loc[days]
+    covered = int(win.notna().any().sum())
+    full_from = next((d for d in days if win.loc[d].notna().mean() >= 0.8), None)
+
+    main_rules = [("A · 🔥 Reversal confirmed · sell at score ≥ 67", "confirmed", {"score": True}),
+                  ("B · 🟠 Early reversal · sell at score ≥ 67", "early", {"score": True}),
+                  ("C · ⭐ Long-term, 2+ of 4 signals · hold", "lt2", HOLD),
+                  ("D · ⭐ Long-term, 3+ of 4 signals · hold", "lt3", HOLD)]
+    results, exits, all_trades = {}, {}, []
+    for mode, (score, red) in modes.items():
+        sig = build_signals(close, rsi, score, red, lt)
+        for name, key, rule in main_rules:
+            df = simulate(sig[key], rule, sig["expensive"], ctx)
+            results[(name, mode)] = df
+            if not df.empty:
+                all_trades.append(df.assign(mode=mode, rule=name))
+        for name, rule in SWING_EXITS:
+            df = simulate(sig["confirmed"], rule, sig["expensive"], ctx)
+            exits[(name, mode)] = df
+            if not df.empty:
+                all_trades.append(df.assign(mode=mode, rule="🔥 exit: " + name))
 
     first = [d for d in all_days if d >= pd.Timestamp(START)][0]
     hold = (close.loc[days[-1]] / opn.loc[first]).dropna()
     spy = bench_close.at[days[-1]] / bench_open.at[first]
-    out += ["### Reference: no strategy",
+
+    head = "| Rule | Scores | Buys | $ in → out | Return | S&P same days | Win | Avg days |"
+    out = [f"## Backtest v2 · {START} → {END} · US watchlist ({len(tickers)} stocks)", "",
+           "$1 per buy at the next day's open, sold at the next open after the sell rule fires; "
+           "anything still held is valued at the last close. S&P = same $ in SPY on the same days.", "",
+           "**Scores:** *Point-in-time* = quarterly results already published that day "
+           f"(TTM P/E, EV/EBITDA, P/S; {QTR_LAG_DAYS}-day reporting lag; no PEG). "
+           "*Today's* = today's fundamentals scaled by price (look-ahead).",
+           f"Point-in-time coverage: {covered} of {len(tickers)} stocks; 80%+ of stocks scored from "
+           f"{full_from.date() if full_from is not None else 'never'}.", "",
+           "### Main rules", head, "|---|---|---|---|---|---|---|---|"]
+    for name, _, _ in main_rules:
+        for mode in MODES:
+            out.append(f"| {name} | {mode} | {stat_cells(results[(name, mode)])} |")
+    out += ["", "### 🔥 buys: which sell rule works best?",
+            head.replace("| Rule |", "| Sell rule |").replace("Buys", "Trades"),
+            "|---|---|---|---|---|---|---|---|"]
+    for name, _ in SWING_EXITS:
+        for mode in MODES:
+            out.append(f"| {name} | {mode} | {stat_cells(exits[(name, mode)])} |")
+    out += ["", "### Reference: no strategy",
             f"- $1 in every US watchlist stock on {first.date()}, held to {END}: "
             f"{money(hold.sum())} from {money(len(hold))} ({pct(hold.mean() - 1)})",
-            f"- S&P 500 (SPY) same period: {pct(spy - 1)}", "",
-            "_Past valuation scores are rebuilt from today's fundamentals scaled by each day's price, "
-            "so the score part of the test has some look-ahead. Fees and taxes ignored._"]
+            f"- S&P 500 (SPY) same period: {pct(spy - 1)}", ""]
+    for mode in MODES:
+        for name, _, _ in main_rules:
+            df = results[(name, mode)]
+            if df.empty:
+                continue
+            out += [f"#### {name} · {mode}", "| Stock | Bought | Sold | Result | S&P same days |",
+                    "|---|---|---|---|---|"] + trade_rows(df, rows) + [""]
+        for name, _ in SWING_EXITS[1:]:
+            df = exits[(name, mode)]
+            if df.empty:
+                continue
+            out += [f"#### 🔥 sell rule: {name} · {mode}", "| Stock | Bought | Sold | Result | S&P same days |",
+                    "|---|---|---|---|---|"] + trade_rows(df, rows) + [""]
+    out.append("_Fees and taxes ignored. Small samples: treat differences of a few % as noise._")
     text = "\n".join(out)
     print(text)
     path = os.getenv("GITHUB_STEP_SUMMARY")
