@@ -24,6 +24,7 @@ jobs:
         env:
           BT_START: "2026-07-01"
           BT_END: "2026-09-30"
+          BT_MARKET: "IN"
 
       - uses: actions/upload-artifact@v4
         if: always()
