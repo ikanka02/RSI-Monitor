@@ -1,0 +1,30 @@
+name: Backtest
+
+on:
+  push:
+    branches: [backtest]
+  workflow_dispatch: {}
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -U yfinance pandas numpy requests
+
+      - name: Run backtest
+        run: python backtest.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backtest-trades
+          path: backtest_trades.csv
+          if-no-files-found: ignore
