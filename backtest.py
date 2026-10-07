@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Backtest of the Cheap Valuations rules on the US watchlist (v2).
+Backtest of the Cheap Valuations rules on the US or India watchlist (v2).
+Set BT_MARKET=IN for Indian stocks (benchmark Nifty 50); default US (S&P 500).
 
 Rules replayed day by day (signal at a day's close, trade at the next day's open,
 same as the live alert that runs at the open on the previous close):
@@ -37,7 +38,8 @@ import valuation_alerts as va
 START = os.getenv("BT_START", "2026-04-01")
 END = os.getenv("BT_END", "2026-09-30")
 HIST_START = "2025-03-01"
-BENCH = "SPY"
+MARKET = os.getenv("BT_MARKET", "US").upper()
+BENCH, BENCH_NAME, CCY = {"US": ("SPY", "S&P 500", "$"), "IN": ("^NSEI", "Nifty 50", "₹")}[MARKET]
 LT_MIN = (2, 3)
 QTR_LAG_DAYS = int(os.getenv("BT_QTR_LAG", "60"))   # results assumed public 60 days after quarter end
 STALE_DAYS = 200                                    # ignore results older than this
@@ -282,7 +284,7 @@ def simulate(entry, rule, expensive, ctx):
 
 # -------------------------------------------------------------- report
 def money(x):
-    return "$" + f"{x:,.2f}"
+    return CCY + f"{x:,.2f}"
 
 
 def pct(x):
@@ -310,8 +312,8 @@ def trade_rows(df, rows):
 
 def main():
     lists, _ = va.load_watchlist()
-    items = lists["US"]
-    print(f"Snapshot of fundamentals for {len(items)} US stocks...")
+    items = lists[MARKET]
+    print(f"Snapshot of fundamentals for {len(items)} {MARKET} stocks...")
     rows, fund = snapshot(items)
     tickers = list(rows)
     ysym = {t: items[t].yahoo for t in tickers}
@@ -376,10 +378,10 @@ def main():
     hold = (close.loc[days[-1]] / opn.loc[first]).dropna()
     spy = bench_close.at[days[-1]] / bench_open.at[first]
 
-    head = "| Rule | Scores | Buys | $ in → out | Return | S&P same days | Win | Avg days |"
-    out = [f"## Backtest v2 · {START} → {END} · US watchlist ({len(tickers)} stocks)", "",
-           "$1 per buy at the next day's open, sold at the next open after the sell rule fires; "
-           "anything still held is valued at the last close. S&P = same $ in SPY on the same days.", "",
+    head = f"| Rule | Scores | Buys | {CCY} in → out | Return | {BENCH_NAME} same days | Win | Avg days |"
+    out = [f"## Backtest v2 · {START} → {END} · {MARKET} watchlist ({len(tickers)} stocks)", "",
+           f"{CCY}1 per buy at the next day's open, sold at the next open after the sell rule fires; "
+           f"anything still held is valued at the last close. {BENCH_NAME} = same {CCY} in {BENCH} on the same days.", "",
            "**Scores:** *Point-in-time* = quarterly results already published that day "
            f"(TTM P/E, EV/EBITDA, P/S; {QTR_LAG_DAYS}-day reporting lag; no PEG). "
            "*Today's* = today's fundamentals scaled by price (look-ahead).",
@@ -396,21 +398,21 @@ def main():
         for mode in MODES:
             out.append(f"| {name} | {mode} | {stat_cells(exits[(name, mode)])} |")
     out += ["", "### Reference: no strategy",
-            f"- $1 in every US watchlist stock on {first.date()}, held to {END}: "
+            f"- {CCY}1 in every {MARKET} watchlist stock on {first.date()}, held to {END}: "
             f"{money(hold.sum())} from {money(len(hold))} ({pct(hold.mean() - 1)})",
-            f"- S&P 500 (SPY) same period: {pct(spy - 1)}", ""]
+            f"- {BENCH_NAME} ({BENCH}) same period: {pct(spy - 1)}", ""]
     for mode in MODES:
         for name, _, _ in main_rules:
             df = results[(name, mode)]
             if df.empty:
                 continue
-            out += [f"#### {name} · {mode}", "| Stock | Bought | Sold | Result | S&P same days |",
+            out += [f"#### {name} · {mode}", f"| Stock | Bought | Sold | Result | {BENCH_NAME} same days |",
                     "|---|---|---|---|---|"] + trade_rows(df, rows) + [""]
         for name, _ in SWING_EXITS[1:]:
             df = exits[(name, mode)]
             if df.empty:
                 continue
-            out += [f"#### 🔥 sell rule: {name} · {mode}", "| Stock | Bought | Sold | Result | S&P same days |",
+            out += [f"#### 🔥 sell rule: {name} · {mode}", f"| Stock | Bought | Sold | Result | {BENCH_NAME} same days |",
                     "|---|---|---|---|---|"] + trade_rows(df, rows) + [""]
     out.append("_Fees and taxes ignored. Small samples: treat differences of a few % as noise._")
     text = "\n".join(out)
