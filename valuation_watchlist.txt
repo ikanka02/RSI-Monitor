@@ -207,8 +207,3 @@ SOL - Solana
 WLD - Worldcoin
 BNB - BNB
 HYPE - Hyperliquid
-
-
-Bought :
----------
-XLM - Stellar

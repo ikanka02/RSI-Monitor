@@ -2,8 +2,8 @@
 """
 Cheap Valuations -> Telegram
 
-India run (NSE open) : Indian stocks + Indian holdings in "Bought"
-US run    (NYSE open): US stocks + crypto RSI + US/crypto holdings in "Bought"
+India run (NSE open) : Indian stocks
+US run    (NYSE open): US stocks + crypto RSI
 Each run sends two Telegram messages: (1) RSI(14, 1D) of every stock on the
 list, lowest first (plus crypto on the US run; crypto is RSI-only), then
 (2) a short buy / sell summary for stocks built from the rules below.
@@ -28,8 +28,10 @@ Rules
         👀 oversold, waiting  : RSI below 35, not turning yet
         Each tier line shows the 10-day RSI low, the rebound from it, and
         📈 / 📉 for price above / below its 200-day average.
-  2. Crypto: Wilder RSI-14 on daily candles; listed if below CRYPTO_RSI_BUY.
-  3. Bought: stocks in the priciest third, crypto with RSI above CRYPTO_RSI_SELL.
+  2. Crypto: Wilder RSI-14 on daily candles, RSI report only (marks below
+     CRYPTO_RSI_BUY and above CRYPTO_RSI_SELL).
+  3. Expensive: every stock in the priciest third (score >= HIGH_VAL_MIN_SCORE)
+     is listed under 🔴; 🔺 on a line means it is also overbought.
 
 Usage
   python valuation_alerts.py                 # market picked from CRON_SCHEDULE env
@@ -644,11 +646,10 @@ def run_stocks(items, held):
                   for _, t, r, icons in hits if len(icons) >= LT_BUY_SIGNALS] or ["None today"]
         lt_watch = [t for _, t, r, icons in hits if len(icons) < LT_BUY_SIGNALS]
 
-    # --- SELL: expensive holdings, or expensive and overbought
-    is_held = pd.Series(scored.index.isin(list(held)), index=scored.index)
-    sell_mask = (scored["score"] >= HIGH_VAL_MIN_SCORE) & ((rsi > STOCK_RSI_OVERBOUGHT) | is_held)
-    lines.append(f"\n<b>🔴 SELL / take profit · expensive (score {HIGH_VAL_MIN_SCORE:.0f}+) and overbought</b>")
-    lines += [short(t, r) for t, r in scored[sell_mask].sort_values("score").head(TOP_PICKS).iterrows()] or ["None today"]
+    # --- EXPENSIVE: every stock in the priciest third (cheapest first)
+    pricey = scored[scored["score"].round() >= round(HIGH_VAL_MIN_SCORE)].sort_values("score")   # matches the shown score
+    lines.append(f"\n<b>🔴 EXPENSIVE · score {HIGH_VAL_MIN_SCORE:.0f}+ · sell or avoid</b> ({len(pricey)})")
+    lines += [short(t, r) for t, r in pricey.iterrows()] or ["None today"]
 
     # --- watch list, one line each
     wait = list(scored[waiting].sort_values("score").head(TOP_PICKS).index)
@@ -700,7 +701,7 @@ def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, gaps):
 
     out = [f"📊 <b>RSI(14, 1D) · {MARKET_LABEL[market]}</b>",
            now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET"),
-           "<i>Every stock on your list · last close · lowest first · ↑↓ vs day before · 💼 you own it</i>"]
+           "<i>Every stock on your list · last close · lowest first · ↑↓ vs day before</i>"]
     rows = sorted((r for r in stock_rows if r.get("rsi") is not None and not pd.isna(r["rsi"])),
                   key=lambda r: r["rsi"])
     lo, hi = STOCK_RSI_OVERSOLD, STOCK_RSI_OVERBOUGHT
@@ -767,7 +768,7 @@ def main():
                    f" · 📈/📉 price above/below its 200-day average (📉 → smaller size)"
                    + (f" · ⭐ ↘️ {LT_DRAWDOWN_PCT:.0f}%+ off 52W high, 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low,"
                       f" 🔻 RSI below {STOCK_RSI_OVERSOLD}, ✅ cheap" if df["long_term"].astype(bool).any() else "")
-                   + " · 💼 you own it</i>")
+                   + f" · 🔴 with 🔺 = expensive and RSI above {STOCK_RSI_OVERBOUGHT} → strongest sell</i>")
     if any("⚠️" in line for line in msg):
         msg.append("<i>⚠️ High risk = loss-making, beta 2+, small cap, debt over 2x equity "
                    "or listed under 1 year → keep the position small</i>")
