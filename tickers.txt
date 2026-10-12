@@ -1,94 +1,201 @@
-# Auto-generated ticker list for RSI monitor
-# US stocks: plain ticker | Indian (NSE): .NS suffix | Crypto: TICKER-USD
+# Valuation Alerts watchlist
+# Format: TICKER - Name   (one per line, under a category heading)
+# Indian tickers = NSE symbols (".NS" is added automatically).
+# Lines starting with # are ignored.
 
-# --- US Stocks ---
-PEP
-TSLA
-ASML
-PLTR
-GOOG
-AMD
-MSFT
-AAPL
-NVDA
-META
-MU
-AMZN
-COIN
-HOOD
-BEAM
-CRSP
-ROKU
-HIMS
-DUOL
-IBRX
+US STOCK WATCHLIST :
+=========================
+Mega :
+-------------
+GOOGL - Alphabet
+TSLA - Tesla
+SPCX - SpaceX
+ASML - ASML Holding
+META - Meta Platforms
+MSFT - Microsoft
+AMZN - Amazon
+NVDA - Nvidia
+TSM - Taiwan Semiconductor
+AAPL - Apple
 
-# --- Crypto ---
-# Note: WLD-USD and HYPE-USD are newer/smaller listings - verify yfinance
-# has data for these after the first test run; drop if they fail.
-BTC-USD
-ETH-USD
-XRP-USD
-XLM-USD
-SOL-USD
-WLD-USD
-BNB-USD
-HYPE32196-USD
+AI CHIPS / SEMICONDUCTORS :
+----------------------------
+AMD - Advanced Micro Devices
+MU - Micron Technology
 
-# --- Indian Stocks (NSE) ---
-BLUESTARCO.NS
-WABAG.NS
-3MINDIA.NS
-THERMAX.NS
-IONEXCHANG.NS
-ITC.NS
-DMART.NS
-COROMANDEL.NS
-CHAMBLFERT.NS
-GSFC.NS
-SAILIFE.NS
-MAXHEALTH.NS
-APOLLOHOSP.NS
-NH.NS
-RAINBOW.NS
-SUDEEPPHRM.NS
-NATCOPHARM.NS
-CIPLA.NS
-DRREDDY.NS
-ZYDUSLIFE.NS
-INDGN.NS
-PERSISTENT.NS
-FRACTAL.NS
-IKS.NS
-TATAELXSI.NS
-NETWEB.NS
-CUMMINSIND.NS
-ABB.NS
-VOLTAS.NS
-SIEMENS.NS
-CGPOWER.NS
-POWERINDIA.NS
-VOLTAMP.NS
-IEX.NS
-INOXINDIA.NS
-GRAVITA.NS
-GRWRHITECH.NS
-DEEPAKNTR.NS
-VINATIORGA.NS
-DIVISLAB.NS
-NAVINFLUOR.NS
-NAM-INDIA.NS
-JIOFIN.NS
-TITAN.NS
-ETHOSLTD.NS
-MANYAVAR.NS
-UNITDSPR.NS
-RADICO.NS
-HCLTECH.NS
-SUNPHARMA.NS
-BEL.NS
-HAL.NS
-ZENTEC.NS
-PARAS.NS
-LALPATHLAB.NS
-TIPSMUSIC.NS
+AI DATA CENTER / CONNECTIVITY :
+--------------------------------
+CRDO - Credo Technology
+ALAB - Astera Labs
+STRL - Sterling Infrastructure
+
+AI COOLING :
+-------------
+VRT - Vertiv
+MOD - Modine Manufacturing
+ETN - Eaton
+
+AI POWER / GRID :
+------------------
+GEV - GE Vernova
+ETN - Eaton
+
+Drones :
+--------
+AVAV - AeroVironment
+KTOS - Kratos
+ONDS - Ondas
+RCAT - Red Cat
+
+ROBOTICS :
+--------------------
+ISRG - Intuitive Surgical
+SYM - Symbotic
+TER - Teradyne
+KTOS - Kratos Defense
+
+HEALTHCARE / BIOTECH :
+-----------------------
+VRTX - Vertex Pharmaceuticals
+ISRG - Intuitive Surgical
+LLY - Eli Lilly
+HIMS - Hims & Hers Health
+
+GENE EDITING :
+-------------
+CRSP - CRISPR Therapeutics
+BEAM - Beam Therapeutics
+
+Quantum :
+--------
+IONQ - IonQ
+QNT - Quantinuum
+QBTS - D-Wave Quantum
+
+Precision Engineering :
+------------------------
+CRS – Carpenter Technology
+CW – Curtiss-Wright
+HWM – Howmet Aerospace
+
+Near-monopoly [LT] :
+--------------------
+V - Visa
+MA - Mastercard
+ISRG - Intuitive Surgical
+KLAC - KLA Corporation
+MCO - Moody's
+PLTR - Palantir
+
+ENTERTAINMENT / OTHER :
+------------------------
+DUOL - Duolingo
+UMG.AS - Universal Music Group (Amsterdam)
+WMG - Warner Music Group
+SONY - Sony Group
+SPOT - Spotify
+
+
+INDIA STOCK WATCHLIST :
+=========================
+
+DATA CENTER :
+TECHNOE - Techno Electric & Engineering
+ANANTRAJ - Anant Raj
+NETWEB - Netweb Technologies
+E2E - E2E Networks
+
+DC COOLING :
+BLUESTARCO - Blue Star
+KRN - KRN Heat Exchanger
+VOLTAS - Voltas
+AEROFLEX - Aeroflex Industries
+
+DEFENCE :
+BEL - Bharat Electronics
+DATAPATTNS - Data Patterns
+ZENTEC - Zen Technologies
+
+HEALTHCARE - HOSPITALS / DIAGNOSTICS :
+MAXHEALTH - Max Healthcare
+APOLLOHOSP - Apollo Hospitals
+NH - Narayana Hrudayalaya
+LALPATHLAB - Dr Lal PathLabs
+RAINBOW - Rainbow Childrens Hospital
+
+HEALTHCARE - TECH / SERVICES :
+INDGN - Indegene
+IKS - Inventurus Knowledge Solutions
+SAGILITY - Sagility India
+JSLL - Jeena Sikho Lifecare Ltd
+
+PHARMA :
+DIVISLAB - Divi's Laboratories
+SUNPHARMA - Sun Pharma
+DRREDDY - Dr Reddy's
+ZYDUSLIFE - Zydus Lifesciences
+SAILIFE - Sai Life Sciences
+SUDEEPPHRM - Sudeep Pharma
+
+POWER GENERATION :
+ADANIPOWER - Adani Power
+NTPC - NTPC
+TATAPOWER - Tata Power
+
+BATTERY STORAGE / ENERGY TRANSITION :
+WAAREEENER - Waaree Energies
+POWERINDIA - Hitachi Energy India
+ARE&M - Amara Raja Energy & Mobility
+ADANIGREEN - Adani Green Energy
+GRAVITA - Gravita India
+
+WATER :
+WABAG - VA Tech Wabag
+IONEXCHANG - Ion Exchange
+
+AI / IT :
+PERSISTENT - Persistent Systems
+AFFLE - Affle 3i
+RATEGAIN - RateGain Travel Tech
+CARTRADE - CarTrade Tech
+
+INDUSTRIALS / AUTO :
+GRWRHITECH - Garware Hi-Tech Films
+INOXINDIA - INOX India
+CARBORUNIV - Carborundum Universal
+INDOMIM - Indo-MIM
+SUNDRMFAST - Sundram Fasteners
+MOTHERSON - Samvardhana Motherson
+MINDACORP - Minda Corporation
+AZAD - Azad Engineering
+
+FINANCIALS :
+NAM-INDIA - Nippon Life India AMC
+JIOFIN - Jio Financial Services
+
+OTHER :
+TIPSMUSIC - Tips Music
+
+ALCOHOL/PREMIUM :
+TITAN
+RADICO — Radico Khaitan
+MCDOWELL-N — United Spirits
+UBL — United Breweries
+SULA — Sula Vineyards
+TI - Tilak Industries
+
+CRYPTO [USD] :
+===========
+BTC - Bitcoin
+ETH - Ethereum
+XRP - XRP
+XLM - Stellar
+SOL - Solana
+WLD - Worldcoin
+BNB - BNB
+HYPE - Hyperliquid
+
+
+Bought :
+---------
+XLM - Stellar
