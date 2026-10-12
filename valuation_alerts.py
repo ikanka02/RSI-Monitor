@@ -4,6 +4,8 @@ Cheap Valuations -> Telegram
 
 India run (NSE open) : Indian stocks + Indian holdings in "Bought"
 US run    (NYSE open): US stocks + crypto RSI + US/crypto holdings in "Bought"
+Each run sends two Telegram messages: (1) RSI(14, 1D) of every stock on the
+list, lowest first (plus crypto on the US run), then (2) the report below.
 
 Rules
   1. Stocks get a composite valuation score (0 = cheapest, 100 = priciest),
@@ -566,12 +568,16 @@ def is_trading_day(market):
 
 
 def run_stocks(items, held):
-    rows, missing = [], []
+    rows, missing, rsi_only = [], [], []
     for item in items.values():
         info = fetch_info(item.yahoo)
         time.sleep(SLEEP_BETWEEN_CALLS)
         if not info or not (_num(info.get("currentPrice")) or _num(info.get("regularMarketPrice"))):
             missing.append(item.ticker)
+            tech = technicals(completed_closes(fetch_closes(item.yahoo), item.market))   # RSI report still wants it
+            time.sleep(SLEEP_BETWEEN_CALLS)
+            if tech["rsi"] is not None:
+                rsi_only.append({"ticker": item.ticker, "name": item.name, **tech})
             continue
         row = valuation_row(item, info)
         closes = fetch_closes(item.yahoo)
@@ -580,7 +586,7 @@ def run_stocks(items, held):
         rows.append(row)
         print(f"  {item.ticker:<12} ok  RSI {f(row['rsi'])}")
     if not rows:
-        return None, missing, []
+        return None, missing, [], rsi_only
     df = score_universe(rows)
     missing += [t for t in df.index if pd.isna(df.at[t, "score"])]
 
@@ -651,7 +657,7 @@ def run_stocks(items, held):
     sell = [stock_line("•", t, r, set(), "expensive")
             for t, r in scored.sort_values("score").iterrows()
             if t in held and r.score >= HIGH_VAL_MIN_SCORE]
-    return df, missing, (lines, sell)
+    return df, missing, (lines, sell), rsi_only
 
 
 def run_crypto(items, held):
@@ -659,11 +665,13 @@ def run_crypto(items, held):
     for item in items.values():
         closes = fetch_closes(item.yahoo)
         time.sleep(SLEEP_BETWEEN_CALLS)
-        rsi = wilder_rsi(closes) if closes is not None else None
+        series = rsi_series(closes) if closes is not None else []
+        rsi = series[-1] if series else None
         if rsi is None:
             missing.append(item.ticker)
             continue
-        rows.append({"ticker": item.ticker, "name": item.name, "rsi": rsi, "price": float(closes.iloc[-1])})
+        rows.append({"ticker": item.ticker, "name": item.name, "rsi": rsi,
+                     "rsi_prev": series[-2] if len(series) > 1 else None, "price": float(closes.iloc[-1])})
         print(f"  {item.ticker:<12} RSI {rsi:.1f}")
     rows.sort(key=lambda c: c["rsi"])
     lines = [f"\n<b>🪙 Crypto · RSI(14, 1D) below {CRYPTO_RSI_BUY}</b>"]
@@ -676,6 +684,41 @@ def run_crypto(items, held):
             for c in sorted(rows, key=lambda c: -c["rsi"])
             if c["ticker"] in held and c["rsi"] > CRYPTO_RSI_SELL]
     return rows, missing, lines, sell
+
+
+def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, all_tickers):
+    """Daily RSI(14, 1D) of every stock on the list (plus crypto on the US run), lowest first."""
+    def line(r, lo, hi):
+        rsi, prev = r["rsi"], r.get("rsi_prev")
+        arrow = "" if prev is None or pd.isna(prev) else ("↑" if rsi > prev else "↓")
+        mark = "🔻" if rsi < lo else ("🔺" if rsi > hi else "")
+        tag = " 💼" if r["ticker"] in held else ""
+        return f"• {label(r['ticker'], r['name'])}{tag} · {rsi:.1f}{arrow}{mark}"
+
+    out = [f"📊 <b>RSI(14, 1D) · {MARKET_LABEL[market]}</b>",
+           now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET"),
+           "<i>Every stock on your list · last close · lowest first · ↑↓ vs day before · 💼 you own it</i>"]
+    rows = sorted((r for r in stock_rows if r.get("rsi") is not None and not pd.isna(r["rsi"])),
+                  key=lambda r: r["rsi"])
+    lo, hi = STOCK_RSI_OVERSOLD, STOCK_RSI_OVERBOUGHT
+    if stocks_open:
+        for title, test in ((f"🔻 Oversold · below {lo}", lambda v: v < lo),
+                            (f"⚪ Neutral · {lo}–{hi}", lambda v: lo <= v <= hi),
+                            (f"🔺 Overbought · above {hi}", lambda v: v > hi)):
+            part = [r for r in rows if test(r["rsi"])]
+            out.append(f"\n<b>{title}</b> ({len(part)})")
+            out += [line(r, lo, hi) for r in part] or ["None"]
+    else:
+        out.append("\n<i>US market holiday – stocks skipped</i>")
+    if crypto_rows:
+        out.append(f"\n<b>🪙 Crypto</b> <i>· buy watch below {CRYPTO_RSI_BUY} · sell watch above {CRYPTO_RSI_SELL}</i>")
+        out += [line(c, CRYPTO_RSI_BUY, CRYPTO_RSI_SELL) for c in sorted(crypto_rows, key=lambda c: c["rsi"])]
+    if stocks_open:
+        have = {r["ticker"] for r in rows}
+        gaps = [t for t in all_tickers if t not in have]
+        if gaps:
+            out.append(f"\n❔ No RSI data: {esc(', '.join(sorted(gaps)))}")
+    return "\n".join(out)
 
 
 def main():
@@ -697,14 +740,18 @@ def main():
     now = datetime.now(ZoneInfo(MARKET_TZ[market]))
     msg = [f"📉 <b>Cheap Valuations · {MARKET_LABEL[market]}</b>",
            now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET")]
-    sell_lines, missing, df, crypto_rows = [], [], None, []
+    sell_lines, missing, df, crypto_rows, stock_rsi = [], [], None, [], []
 
     if stocks_open:
         print(f"Scoring {len(lists[market])} {market} stocks...")
         msg.append(f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list</i>")
         msg.append(f"<i>RSI(14, 1D) at last close · ↑↓ vs day before · 🔻 below {STOCK_RSI_OVERSOLD} · 🔺 above {STOCK_RSI_OVERBOUGHT}</i>")
-        df, miss, result = run_stocks(lists[market], held[market])
+        df, miss, result, rsi_only = run_stocks(lists[market], held[market])
         missing += miss
+        if df is not None:
+            stock_rsi = [{"ticker": t, "name": r["name"], "rsi": r.rsi, "rsi_prev": r.rsi_prev}
+                         for t, r in df.iterrows()]
+        stock_rsi += rsi_only
         if result:
             lines, sell = result
             msg += lines
@@ -735,7 +782,16 @@ def main():
         msg.append(f"\n❔ No/partial data: {esc(', '.join(sorted(set(missing))))}")
 
     write_step_summary(market, df, crypto_rows)
-    send_telegram("\n".join(msg), dry_run=args.dry_run)
+    held_all = held[market] | (held["CRYPTO"] if market == "US" else set())
+    report = rsi_report(market, now, stock_rsi, crypto_rows, held_all, stocks_open, list(lists[market]))
+    rsi_error = None
+    try:                                     # report 1: RSI of every stock; never blocks report 2
+        send_telegram(report, dry_run=args.dry_run)
+    except SystemExit as exc:
+        rsi_error = exc
+    send_telegram("\n".join(msg), dry_run=args.dry_run)   # report 2: Cheap Valuations
+    if rsi_error:
+        raise rsi_error
 
 
 if __name__ == "__main__":
