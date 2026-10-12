@@ -182,12 +182,6 @@ FINANCIALS :
 NAM-INDIA - Nippon Life India AMC
 JIOFIN - Jio Financial Services
 
-FMCG / CONSUMER :
-ITC - ITC
-HINDUNILVR - Hindustan Unilever
-DABUR - Dabur India
-DMART - Avenue Supermarts (DMart)
-
 SPECIALTY CHEMICALS :
 DEEPAKNTR - Deepak Nitrite
 VINATIORGA - Vinati Organics
@@ -202,10 +196,6 @@ MCDOWELL-N — United Spirits
 UBL — United Breweries
 SULA — Sula Vineyards
 TI - Tilak Industries
-
-SILVER ETF :
-SILVERIETF - ICICI Prudential Silver ETF
-SILVER1 - Kotak Silver ETF
 
 CRYPTO [USD] :
 ===========

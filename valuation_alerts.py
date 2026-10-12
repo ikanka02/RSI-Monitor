@@ -5,7 +5,8 @@ Cheap Valuations -> Telegram
 India run (NSE open) : Indian stocks + Indian holdings in "Bought"
 US run    (NYSE open): US stocks + crypto RSI + US/crypto holdings in "Bought"
 Each run sends two Telegram messages: (1) RSI(14, 1D) of every stock on the
-list, lowest first (plus crypto on the US run), then (2) the report below.
+list, lowest first (plus crypto on the US run; crypto is RSI-only), then
+(2) a short buy / sell summary for stocks built from the rules below.
 
 Rules
   1. Stocks get a composite valuation score (0 = cheapest, 100 = priciest),
@@ -605,58 +606,60 @@ def run_stocks(items, held):
     for name, mask in (("confirmed", confirmed), ("early", early), ("waiting", waiting)):
         df.loc[mask[mask].index, "tier"] = name
 
-    tiers = (
-        (confirmed, "🔥 Reversal confirmed · buy zone"),
-        (early, "🟠 Early reversal · watch closely"),
-        (waiting, "👀 Cheap + oversold · wait"),
-    )
-    for mask, title in tiers:
-        picks = scored[mask].sort_values("score").head(TOP_PICKS)          # cheapest first
-        lines.append(f"\n<b>{title}</b>")
-        if mask is waiting:
-            lines += [stock_line("•", t, r, held, trend_tag(r, long=False)) + risk_line(r)
-                      for t, r in picks.iterrows()] or ["None today"]
-        else:
-            lines += [tier_line(t, r, held) for t, r in picks.iterrows()] or ["None today"]
+    def short(t, r, lead="•", extra=""):
+        tag = " 💼" if t in held else ""
+        risk = " ⚠️" if r.risk else ""
+        bits = [f"score {f(r.score, 0)}", rsi_bit(r.rsi, r.rsi_prev)]
+        trend = trend_tag(r, long=False)
+        bits += [b for b in (trend, extra) if b]
+        return f"{lead} {label(t, r['name'])}{tag}{risk} · " + " · ".join(bits)
 
+    # --- BUY · swing (cheapest first)
+    lines.append("\n<b>🟢 BUY · swing, hold a few months</b>")
+    swing_buys = ([short(t, r, "🔥") for t, r in scored[confirmed].sort_values("score").head(TOP_PICKS).iterrows()]
+                  + [short(t, r, "🟠") for t, r in scored[early].sort_values("score").head(TOP_PICKS).iterrows()])
+    lines += swing_buys or ["None today"]
+
+    # --- BUY · long-term (only markets that have long-term names)
     lt = df[df["long_term"].astype(bool)]
+    lt_watch = []
     if len(lt):
-        lines.append(f"\n<b>⭐ Long-term · {LT_BUY_SIGNALS}+ of 4 signals · buy zone</b>")
-        lines.append(f"<i>↘️ {LT_DRAWDOWN_PCT:.0f}%+ below 52W high · 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low"
-                     f" · 🔻 RSI below {STOCK_RSI_OVERSOLD} · ✅ score ≤ {CHEAP_MAX_SCORE:.0f} · cheapest first</i>")
         hits = []
         for t, r in lt.iterrows():
-            why = []
+            icons = []
             if pd.notna(r.pct_below_high) and r.pct_below_high >= LT_DRAWDOWN_PCT:
-                why.append(f"↘️ {LT_DRAWDOWN_PCT:.0f}%+ off high")
+                icons.append("↘️")
             if pd.notna(r.pct_above_low) and r.pct_above_low <= NEAR_52W_LOW_PCT:
-                why.append("📉 near 52W low")
+                icons.append("📉")
             if pd.notna(r.rsi) and r.rsi < STOCK_RSI_OVERSOLD:
-                why.append("🔻 oversold")
+                icons.append("🔻")
             if pd.notna(r.score) and r.score <= CHEAP_MAX_SCORE:
-                why.append("✅ cheap")
-            if why:
-                df.loc[t, "tier"] = f"long-term {len(why)}/4"
-                depth = r.pct_below_high if pd.notna(r.pct_below_high) else 0
-                hits.append((len(why), depth, t, r, why))
-        hits.sort(key=lambda h: (h[3].score if pd.notna(h[3].score) else 1e9, -h[0]))   # cheapest first
+                icons.append("✅")
+            if icons:
+                df.loc[t, "tier"] = f"long-term {len(icons)}/4"
+                hits.append((r.score if pd.notna(r.score) else 1e9, t, r, icons))
+        hits.sort(key=lambda h: (h[0], -len(h[3])))                       # cheapest first
+        lines.append(f"\n<b>⭐ BUY · long-term, {LT_BUY_SIGNALS}+ of 4 beaten-down signals</b>")
+        lines += [short(t, r, "⭐", f"{f(r.pct_below_high, 0)}% off high · {len(icons)}/4 {''.join(icons)}")
+                  for _, t, r, icons in hits if len(icons) >= LT_BUY_SIGNALS] or ["None today"]
+        lt_watch = [t for _, t, r, icons in hits if len(icons) < LT_BUY_SIGNALS]
 
-        def lt_line(n, t, r, why):
-            tag = " 💼" if t in held else ""
-            return (f"• {label(t, r['name'])}{tag} · {f(r.pct_below_high, 0)}% below high · "
-                    f"{rsi_bit(r.rsi, r.rsi_prev)} · score {f(r.score, 0)}"
-                    f"\n    {n}/4: " + " · ".join(why) + risk_line(r))
+    # --- SELL: expensive holdings, or expensive and overbought
+    is_held = pd.Series(scored.index.isin(list(held)), index=scored.index)
+    sell_mask = (scored["score"] >= HIGH_VAL_MIN_SCORE) & ((rsi > STOCK_RSI_OVERBOUGHT) | is_held)
+    lines.append(f"\n<b>🔴 SELL / take profit · expensive (score {HIGH_VAL_MIN_SCORE:.0f}+) and overbought</b>")
+    lines += [short(t, r) for t, r in scored[sell_mask].sort_values("score").head(TOP_PICKS).iterrows()] or ["None today"]
 
-        buy = [lt_line(n, t, r, why) for n, _, t, r, why in hits if n >= LT_BUY_SIGNALS]
-        watch = [lt_line(n, t, r, why) for n, _, t, r, why in hits if n < LT_BUY_SIGNALS]
-        lines += buy or ["None today"]
-        if watch:
-            lines.append(f"\n<b>⭐ Long-term · 1–{LT_BUY_SIGNALS - 1} of 4 · watch</b>")
-            lines += watch
+    # --- watch list, one line each
+    wait = list(scored[waiting].sort_values("score").head(TOP_PICKS).index)
+    if wait or lt_watch:
+        lines.append("\n<b>👀 Watch next</b>")
+        if wait:
+            lines.append(f"Cheap + oversold, not turning yet: {esc(', '.join(wait))}")
+        if lt_watch:
+            lines.append(f"Long-term, 1–{LT_BUY_SIGNALS - 1} of 4 signals: {esc(', '.join(lt_watch))}")
 
-    sell = [stock_line("•", t, r, set(), "expensive")
-            for t, r in scored.sort_values("score").iterrows()
-            if t in held and r.score >= HIGH_VAL_MIN_SCORE]
+    sell = []
     return df, missing, (lines, sell), rsi_only
 
 
@@ -686,7 +689,7 @@ def run_crypto(items, held):
     return rows, missing, lines, sell
 
 
-def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, all_tickers):
+def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, gaps):
     """Daily RSI(14, 1D) of every stock on the list (plus crypto on the US run), lowest first."""
     def line(r, lo, hi):
         rsi, prev = r["rsi"], r.get("rsi_prev")
@@ -713,11 +716,8 @@ def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, all_tick
     if crypto_rows:
         out.append(f"\n<b>🪙 Crypto</b> <i>· buy watch below {CRYPTO_RSI_BUY} · sell watch above {CRYPTO_RSI_SELL}</i>")
         out += [line(c, CRYPTO_RSI_BUY, CRYPTO_RSI_SELL) for c in sorted(crypto_rows, key=lambda c: c["rsi"])]
-    if stocks_open:
-        have = {r["ticker"] for r in rows}
-        gaps = [t for t in all_tickers if t not in have]
-        if gaps:
-            out.append(f"\n❔ No RSI data: {esc(', '.join(sorted(gaps)))}")
+    if gaps:
+        out.append(f"\n❔ No RSI data: {esc(', '.join(sorted(set(gaps))))}")
     return "\n".join(out)
 
 
@@ -738,58 +738,52 @@ def main():
         return
 
     now = datetime.now(ZoneInfo(MARKET_TZ[market]))
-    msg = [f"📉 <b>Cheap Valuations · {MARKET_LABEL[market]}</b>",
-           now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET")]
-    sell_lines, missing, df, crypto_rows, stock_rsi = [], [], None, [], []
+    stamp = now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET")
+    msg = [f"📉 <b>Cheap Valuations · Buy / Sell · {MARKET_LABEL[market]}</b>", stamp,
+           f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list · RSI(14, 1D)</i>"]
+    missing, df, crypto_rows, stock_rsi, rsi_gaps = [], None, [], [], []
 
     if stocks_open:
         print(f"Scoring {len(lists[market])} {market} stocks...")
-        msg.append(f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list</i>")
-        msg.append(f"<i>RSI(14, 1D) at last close · ↑↓ vs day before · 🔻 below {STOCK_RSI_OVERSOLD} · 🔺 above {STOCK_RSI_OVERBOUGHT}</i>")
         df, miss, result, rsi_only = run_stocks(lists[market], held[market])
         missing += miss
         if df is not None:
             stock_rsi = [{"ticker": t, "name": r["name"], "rsi": r.rsi, "rsi_prev": r.rsi_prev}
                          for t, r in df.iterrows()]
         stock_rsi += rsi_only
+        have = {r["ticker"] for r in stock_rsi if r.get("rsi") is not None and not pd.isna(r["rsi"])}
+        rsi_gaps += [t for t in lists[market] if t not in have]
         if result:
-            lines, sell = result
-            msg += lines
-            sell_lines += sell
-    else:
-        msg.append("<i>US market holiday – stocks skipped</i>")
+            msg += result[0]
 
-    if market == "US":
+    if market == "US":                       # crypto: RSI only, in report 1
         print(f"Checking {len(lists['CRYPTO'])} cryptos...")
-        crypto_rows, miss, lines, sell = run_crypto(lists["CRYPTO"], held["CRYPTO"])
-        missing += miss
-        msg += lines
-        sell_lines += sell
+        crypto_rows, miss, _, _ = run_crypto(lists["CRYPTO"], held["CRYPTO"])
+        rsi_gaps += miss
 
-    has_holdings = held[market] or (market == "US" and held["CRYPTO"])
-    if has_holdings:
-        msg.append("\n<b>🔴 Bought · consider selling</b>")
-        msg += sell_lines or ["Nothing expensive yet"]
-    if stocks_open and df is not None:
-        msg.append(f"\n<i>🔥 RSI dipped below {STOCK_RSI_OVERSOLD} in last {REVERSAL_LOOKBACK} days, now back above and rising"
-                   f" · 🟠 still below but up 2 days, {EARLY_MIN_REBOUND}+ off the low"
-                   f" · 👀 oversold, not turning yet</i>")
-        msg.append("<i>📈 above 200-day average → normal size · 📉 below → smaller size</i>")
-    if any("High risk" in line for line in msg):
-        msg.append("\n<i>⚠️ High risk = loss-making, beta ≥ 2, small cap, debt > 2x equity "
+    if df is not None:
+        msg.append(f"\n<i>🔥 RSI dipped below {STOCK_RSI_OVERSOLD} in the last {REVERSAL_LOOKBACK} days, now back above and rising"
+                   f" · 🟠 still below {STOCK_RSI_OVERSOLD} but up 2 days, {EARLY_MIN_REBOUND}+ off the low"
+                   f" · 📈/📉 price above/below its 200-day average (📉 → smaller size)"
+                   + (f" · ⭐ ↘️ {LT_DRAWDOWN_PCT:.0f}%+ off 52W high, 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low,"
+                      f" 🔻 RSI below {STOCK_RSI_OVERSOLD}, ✅ cheap" if df["long_term"].astype(bool).any() else "")
+                   + " · 💼 you own it</i>")
+    if any("⚠️" in line for line in msg):
+        msg.append("<i>⚠️ High risk = loss-making, beta 2+, small cap, debt over 2x equity "
                    "or listed under 1 year → keep the position small</i>")
     if missing:
         msg.append(f"\n❔ No/partial data: {esc(', '.join(sorted(set(missing))))}")
 
     write_step_summary(market, df, crypto_rows)
     held_all = held[market] | (held["CRYPTO"] if market == "US" else set())
-    report = rsi_report(market, now, stock_rsi, crypto_rows, held_all, stocks_open, list(lists[market]))
+    report = rsi_report(market, now, stock_rsi, crypto_rows, held_all, stocks_open, rsi_gaps)
     rsi_error = None
     try:                                     # report 1: RSI of every stock; never blocks report 2
         send_telegram(report, dry_run=args.dry_run)
     except SystemExit as exc:
         rsi_error = exc
-    send_telegram("\n".join(msg), dry_run=args.dry_run)   # report 2: Cheap Valuations
+    if stocks_open:                          # report 2: buy / sell summary (stocks only)
+        send_telegram("\n".join(msg), dry_run=args.dry_run)
     if rsi_error:
         raise rsi_error
 
