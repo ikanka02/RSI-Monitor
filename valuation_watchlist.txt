@@ -115,6 +115,9 @@ DEFENCE :
 BEL - Bharat Electronics
 DATAPATTNS - Data Patterns
 ZENTEC - Zen Technologies
+HAL - Hindustan Aeronautics
+BDL - Bharat Dynamics
+NIBE - NIBE Ltd
 
 HEALTHCARE - HOSPITALS / DIAGNOSTICS :
 MAXHEALTH - Max Healthcare
@@ -136,6 +139,8 @@ DRREDDY - Dr Reddy's
 ZYDUSLIFE - Zydus Lifesciences
 SAILIFE - Sai Life Sciences
 SUDEEPPHRM - Sudeep Pharma
+CIPLA - Cipla
+NATCOPHARM - Natco Pharma
 
 POWER GENERATION :
 ADANIPOWER - Adani Power
@@ -158,6 +163,8 @@ PERSISTENT - Persistent Systems
 AFFLE - Affle 3i
 RATEGAIN - RateGain Travel Tech
 CARTRADE - CarTrade Tech
+TATAELXSI - Tata Elxsi
+HAPPSTMNDS - Happiest Minds
 
 INDUSTRIALS / AUTO :
 GRWRHITECH - Garware Hi-Tech Films
@@ -168,10 +175,22 @@ SUNDRMFAST - Sundram Fasteners
 MOTHERSON - Samvardhana Motherson
 MINDACORP - Minda Corporation
 AZAD - Azad Engineering
+WELCORP - Welspun Corp
+3MINDIA - 3M India
 
 FINANCIALS :
 NAM-INDIA - Nippon Life India AMC
 JIOFIN - Jio Financial Services
+
+FMCG / CONSUMER :
+ITC - ITC
+HINDUNILVR - Hindustan Unilever
+DABUR - Dabur India
+DMART - Avenue Supermarts (DMart)
+
+SPECIALTY CHEMICALS :
+DEEPAKNTR - Deepak Nitrite
+VINATIORGA - Vinati Organics
 
 OTHER :
 TIPSMUSIC - Tips Music
@@ -183,6 +202,10 @@ MCDOWELL-N — United Spirits
 UBL — United Breweries
 SULA — Sula Vineyards
 TI - Tilak Industries
+
+SILVER ETF :
+SILVERIETF - ICICI Prudential Silver ETF
+SILVER1 - Kotak Silver ETF
 
 CRYPTO [USD] :
 ===========
