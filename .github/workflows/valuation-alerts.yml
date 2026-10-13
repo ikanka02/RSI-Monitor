@@ -2,10 +2,19 @@ name: Cheap Valuations Alert
 
 on:
   schedule:
-    # Cron lines must match CRON_* in valuation_alerts.py
-    - cron: "50 3 * * 1-5"    # India: 09:20 IST (NSE opens 09:15)
-    - cron: "35 13 * * 1-5"   # US + crypto: 09:35 New York, summer time (Mar-Nov)
-    - cron: "35 14 * * 1-5"   # US + crypto: 09:35 New York, winter time (Nov-Mar)
+    # GitHub often starts scheduled runs hours late, so each market has several
+    # slots. The first run of the day sends both reports; later ones see the
+    # "sent" flag and stop. Cron lines must match CRON_* in valuation_alerts.py.
+    # India, Mon-Fri IST: 02:50, 06:20, 09:20, 12:20
+    - cron: "20 21 * * 0-4"
+    - cron: "50 0 * * 1-5"
+    - cron: "50 3 * * 1-5"
+    - cron: "50 6 * * 1-5"
+    # US + crypto, Mon-Fri UTC: 09:35, 13:35, 14:35, 17:35 (all "35 ..." = US)
+    - cron: "35 9 * * 1-5"
+    - cron: "35 13 * * 1-5"
+    - cron: "35 14 * * 1-5"
+    - cron: "35 17 * * 1-5"
   workflow_dispatch:
     inputs:
       market:
@@ -15,7 +24,7 @@ on:
         default: india
 
 concurrency:
-  group: valuation-alerts-${{ github.event.schedule || inputs.market }}
+  group: valuation-alerts-${{ inputs.market || (startsWith(github.event.schedule, '35 ') && 'us' || 'india') }}
   cancel-in-progress: false
 
 jobs:
@@ -23,24 +32,62 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Which market and day
+        id: slot
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          MANUAL: ${{ inputs.market }}
+        run: |
+          if [ -n "$MANUAL" ]; then M="$MANUAL"
+          elif [ "${SCHEDULE#35 }" != "$SCHEDULE" ]; then M=us
+          else M=india; fi
+          if [ "$M" = india ]; then D=$(TZ=Asia/Kolkata date +%F); else D=$(TZ=America/New_York date +%F); fi
+          echo "key=sent-$M-$D" >> "$GITHUB_OUTPUT"
+          echo "Market $M, local day $D"
+
+      - name: Sent today?
+        id: sent
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: sent.flag
+          key: ${{ steps.slot.outputs.key }}
+          lookup-only: true
+
+      - name: Already sent today
+        if: steps.sent.outputs.cache-hit == 'true'
+        run: echo "Today's report already went out - nothing to do."
+
       - uses: actions/checkout@v4
+        if: steps.sent.outputs.cache-hit != 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.sent.outputs.cache-hit != 'true'
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.sent.outputs.cache-hit != 'true'
         run: pip install -U yfinance pandas numpy requests exchange_calendars
 
       - name: Run valuation check
+        if: steps.sent.outputs.cache-hit != 'true'
         env:
           # Picks up whichever secret names your RSI workflow already uses
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_TOKEN || secrets.BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
           CRON_SCHEDULE: ${{ github.event.schedule }}
+          SENT_FLAG: sent.flag
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python valuation_alerts.py --market "${{ inputs.market }}"
           else
             python valuation_alerts.py
           fi
+
+      - name: Remember that today's report went out
+        if: steps.sent.outputs.cache-hit != 'true' && hashFiles('sent.flag') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: sent.flag
+          key: ${{ steps.slot.outputs.key }}
