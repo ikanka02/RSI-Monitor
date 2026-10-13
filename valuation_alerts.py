@@ -83,9 +83,18 @@ HIGH_RISK_DEBT_EQUITY = 200                 # Yahoo reports % (200 = 2x); banks/
 NEW_LISTING_DAYS = 365
 
 # Must match the cron lines in .github/workflows/valuation-alerts.yml
-CRON_INDIA = "50 3 * * 1-5"     # 09:20 IST
-CRON_US_EDT = "35 13 * * 1-5"   # 09:35 New York, summer time
-CRON_US_EST = "35 14 * * 1-5"   # 09:35 New York, winter time
+# GitHub often starts scheduled runs hours late, so each market has several
+# slots; the workflow lets only the first run of the day send (cache flag).
+# Any time before the open gives the same report (it uses the last close).
+CRON_INDIA = ("20 21 * * 0-4",   # 02:50 IST
+              "50 0 * * 1-5",    # 06:20 IST
+              "50 3 * * 1-5",    # 09:20 IST
+              "50 6 * * 1-5")    # 12:20 IST
+CRON_US = ("35 9 * * 1-5",       # 05:35 New York (summer) / 04:35 (winter)
+           "35 13 * * 1-5",      # 09:35 summer
+           "35 14 * * 1-5",      # 09:35 winter
+           "35 17 * * 1-5")      # 13:35 summer
+QUIET_HOURS_IST = (22, 7)        # messages sent 22:00–07:00 IST arrive silently
 
 YAHOO_CRYPTO_OVERRIDES = {"HYPE": "HYPE32196-USD"}
 IN_SYMBOL_RENAMES = {"MCDOWELL-N": "UNITDSPR"}   # NSE renamed United Spirits
@@ -502,7 +511,13 @@ def split_message(text, limit=4000):
     return chunks
 
 
-def send_telegram(text, dry_run=False):
+def quiet_now():
+    hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
+    start, end = QUIET_HOURS_IST
+    return hour >= start or hour < end
+
+
+def send_telegram(text, dry_run=False, silent=False):
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     print("\n" + "=" * 60 + "\n" + text + "\n" + "=" * 60)
@@ -515,7 +530,8 @@ def send_telegram(text, dry_run=False):
         resp = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
                              json={"chat_id": chat_id, "text": chunk,
                                    "parse_mode": "HTML",
-                                   "disable_web_page_preview": True},
+                                   "disable_web_page_preview": True,
+                                   "disable_notification": silent},
                              timeout=30)
         if not resp.ok:
             sys.exit(f"Telegram error {resp.status_code}: {resp.text}")
@@ -549,13 +565,9 @@ def resolve_market(args):
     if args.market:
         return {"india": "IN", "us": "US"}[args.market], True
     cron = os.getenv("CRON_SCHEDULE", "").strip()
-    if cron == CRON_INDIA:
+    if cron in CRON_INDIA:
         return "IN", False
-    if cron in (CRON_US_EDT, CRON_US_EST):
-        in_dst = bool(datetime.now(ZoneInfo("America/New_York")).dst())
-        if (cron == CRON_US_EDT) != in_dst:
-            print("Not the active daylight-saving slot today – skipping.")
-            return None, False
+    if cron in CRON_US:
         return "US", False
     sys.exit(f"Unknown schedule {cron!r}. Use --market india|us for manual runs.")
 
@@ -737,6 +749,9 @@ def main():
     if market == "IN" and not stocks_open:
         print("NSE holiday – no message.")
         return
+    if not stocks_open and datetime.now(ZoneInfo(MARKET_TZ[market])).weekday() >= 5:
+        print("Weekend – no message.")             # a late Friday run that slipped past midnight
+        return
 
     now = datetime.now(ZoneInfo(MARKET_TZ[market]))
     stamp = now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET")
@@ -778,15 +793,20 @@ def main():
     write_step_summary(market, df, crypto_rows)
     held_all = held[market] | (held["CRYPTO"] if market == "US" else set())
     report = rsi_report(market, now, stock_rsi, crypto_rows, held_all, stocks_open, rsi_gaps)
+    silent = quiet_now()
     rsi_error = None
     try:                                     # report 1: RSI of every stock; never blocks report 2
-        send_telegram(report, dry_run=args.dry_run)
+        send_telegram(report, dry_run=args.dry_run, silent=silent)
     except SystemExit as exc:
         rsi_error = exc
     if stocks_open:                          # report 2: buy / sell summary (stocks only)
-        send_telegram("\n".join(msg), dry_run=args.dry_run)
+        send_telegram("\n".join(msg), dry_run=args.dry_run, silent=silent)
     if rsi_error:
         raise rsi_error
+    flag = os.getenv("SENT_FLAG")
+    if flag and not args.dry_run:            # tells the workflow today's report went out
+        with open(flag, "w") as fh:
+            fh.write(stamp + "\n")
 
 
 if __name__ == "__main__":
