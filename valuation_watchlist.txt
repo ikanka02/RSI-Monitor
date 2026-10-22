@@ -60,6 +60,7 @@ VRTX - Vertex Pharmaceuticals
 ISRG - Intuitive Surgical
 LLY - Eli Lilly
 HIMS - Hims & Hers Health
+BFLY - Butterfly Network
 
 GENE EDITING :
 -------------
