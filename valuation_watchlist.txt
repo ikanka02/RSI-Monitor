@@ -61,6 +61,7 @@ ISRG - Intuitive Surgical
 LLY - Eli Lilly
 HIMS - Hims & Hers Health
 BFLY - Butterfly Network
+NAUT - Nautilus
 
 GENE EDITING :
 -------------
