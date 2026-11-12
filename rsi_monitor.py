@@ -19,6 +19,7 @@ import time
 import requests
 import pandas as pd
 import yfinance as yf
+from rsi_common import wilder_values
 
 # ---- Config ----
 TICKERS_FILE = "tickers.txt"
@@ -26,7 +27,7 @@ HOLDINGS_FILE = "holdings.txt"
 RSI_PERIOD = 14
 OVERBOUGHT = 65
 OVERSOLD = 35
-LOOKBACK = "6mo"       # history pulled per ticker, gives RSI time to stabilize
+LOOKBACK = "2y"        # long warmup makes the seed's effect negligible
 BATCH_SIZE = 20        # tickers per yfinance batch request
 BATCH_PAUSE_SEC = 2    # polite pause between batches to avoid rate limiting
 
@@ -60,18 +61,11 @@ def load_tickers(path: str) -> list[str]:
 
 def compute_rsi(close: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
     """Wilder's smoothing RSI - matches TradingView's default RSI(14)."""
-    delta = close.diff()
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-
-    avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-
-    rs = avg_gain / avg_loss
-    rsi = 100 - (100 / (1 + rs))
-    # Where avg_loss is 0, RSI is 100 (pure uptrend)
-    rsi = rsi.where(avg_loss != 0, 100)
-    return rsi
+    values = wilder_values(close, period)
+    out = pd.Series(float("nan"), index=close.index, dtype=float)
+    if values:
+        out.iloc[period:] = values
+    return out
 
 
 def fetch_rsi_for_batch(tickers: list[str]) -> dict[str, float]:
@@ -82,7 +76,8 @@ def fetch_rsi_for_batch(tickers: list[str]) -> dict[str, float]:
             period=LOOKBACK,
             interval="1d",
             group_by="ticker",
-            auto_adjust=True,
+            auto_adjust=False,  # Close is split-adjusted; do not adjust for dividends
+            prepost=False,
             threads=True,
             progress=False,
         )
@@ -92,10 +87,11 @@ def fetch_rsi_for_batch(tickers: list[str]) -> dict[str, float]:
 
     for t in tickers:
         try:
-            if len(tickers) == 1:
-                close = data["Close"].dropna()
-            else:
+            if isinstance(data.columns, pd.MultiIndex):
                 close = data[t]["Close"].dropna()
+            else:
+                close = data["Close"].dropna()
+            close = close.sort_index()
             if len(close) < RSI_PERIOD + 1:
                 print(f"Not enough data for {t}, skipping", file=sys.stderr)
                 continue
@@ -180,7 +176,8 @@ def build_message(rsi_values: dict[str, float], holdings: set[str], market: str 
         "us_crypto": "*US + Crypto RSI(14) Report*\n",
     }.get(market, "*Daily RSI(14) Monitor*\n")
 
-    lines = [title]
+    lines = [title, "RSI(14, 1D, Close) · latest available daily candle · Yahoo Finance.",
+             "Today's candle and RSI can change until the session closes.\n"]
     if sell_lines:
         lines.append(f"*📌 Holdings — SELL signal (RSI > {OVERBOUGHT}):*")
         lines.extend(sell_lines)

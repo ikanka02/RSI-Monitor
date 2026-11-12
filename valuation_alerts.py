@@ -18,7 +18,8 @@ Rules
         cheap valuation. They are kept out of the swing tiers below.
      -> High-risk names are tagged (loss-making, high beta, small cap,
         heavy debt, listed < 1 year) so the position can be kept small.
-     -> Every stock line shows RSI(14) on daily candles (last completed day).
+     -> Every stock line shows RSI(14) on the latest daily candle, including
+        today's forming candle when Yahoo provides it (like a 1D chart).
      -> Every section is sorted by valuation score, cheapest (lowest) first.
      -> Cheap stocks (cheapest third) are tiered by RSI behaviour:
         🔥 reversal confirmed : RSI dipped below 35 in the last 10 days, is back
@@ -52,6 +53,7 @@ import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+from rsi_common import wilder_values
 
 # ----------------------------------------------------------------- settings
 WATCHLIST_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -73,7 +75,6 @@ TOP_PICKS = 10                # max lines per reversal tier
 REVERSAL_LOOKBACK = 10        # sessions to look back for the RSI low
 EARLY_MIN_REBOUND = 3         # early reversal: RSI at least this far above its low
 DMA_DAYS = 200
-MARKET_CLOSE = {"IN": (15, 30), "US": (16, 0)}   # local time; before this, today's bar is partial
 SLEEP_BETWEEN_CALLS = 0.4     # seconds, keeps Yahoo happy
 
 # High-risk tag: any one of these is enough
@@ -85,14 +86,11 @@ NEW_LISTING_DAYS = 365
 # Must match the cron lines in .github/workflows/valuation-alerts.yml
 # GitHub often starts scheduled runs hours late, so each market has several
 # slots; the workflow lets only the first run of the day send (cache flag).
-# Any time before the open gives the same report (it uses the last close).
-CRON_INDIA = ("20 21 * * 0-4",   # 02:50 IST
-              "50 0 * * 1-5",    # 06:20 IST
-              "50 3 * * 1-5",    # 09:20 IST
+# Start after the open. Do not let a pre-open run consume the day's send flag.
+CRON_INDIA = ("50 3 * * 1-5",    # 09:20 IST
               "50 6 * * 1-5")    # 12:20 IST
-CRON_US = ("35 9 * * 1-5",       # 05:35 New York (summer) / 04:35 (winter)
-           "35 13 * * 1-5",      # 09:35 summer
-           "35 14 * * 1-5",      # 09:35 winter
+CRON_US = ("45 13 * * 1-5",      # 09:45 summer; pre-open in winter (skipped)
+           "45 14 * * 1-5",      # 09:45 winter; backup in summer
            "35 17 * * 1-5")      # 13:35 summer
 QUIET_HOURS_IST = (22, 7)        # messages sent 22:00–07:00 IST arrive silently
 
@@ -245,12 +243,12 @@ def fetch_info(symbol, retries=3):
     return None
 
 
-def fetch_closes(symbol, period="1y", retries=3):
+def fetch_closes(symbol, period="2y", retries=3):
     for attempt in range(retries):
         try:
             hist = yf.Ticker(symbol).history(period=period, interval="1d",
-                                             auto_adjust=False)
-            closes = hist["Close"].dropna() if hist is not None and not hist.empty else None
+                                             auto_adjust=False, prepost=False)
+            closes = hist["Close"].dropna().sort_index() if hist is not None and not hist.empty else None
             if closes is not None and len(closes):
                 return closes
         except Exception as exc:
@@ -386,23 +384,9 @@ def score_universe(rows):
     return df
 
 
-def _rsi_value(avg_g, avg_l):
-    return 100.0 if avg_l == 0 else 100 - 100 / (1 + avg_g / avg_l)
-
-
 def rsi_series(closes, period=RSI_PERIOD):
     """Daily RSI values, same as TradingView ta.rsi (RMA seeded with SMA)."""
-    delta = np.diff(np.asarray(closes, dtype=float))
-    if len(delta) < period:
-        return []
-    gains, losses = np.clip(delta, 0, None), np.clip(-delta, 0, None)
-    avg_g, avg_l = gains[:period].mean(), losses[:period].mean()
-    out = [_rsi_value(avg_g, avg_l)]
-    for i in range(period, len(delta)):
-        avg_g = (avg_g * (period - 1) + gains[i]) / period
-        avg_l = (avg_l * (period - 1) + losses[i]) / period
-        out.append(_rsi_value(avg_g, avg_l))
-    return out
+    return wilder_values(closes, period)
 
 
 def wilder_rsi(closes, period=RSI_PERIOD):
@@ -410,27 +394,15 @@ def wilder_rsi(closes, period=RSI_PERIOD):
     return s[-1] if s else None
 
 
-def completed_closes(closes, market):
-    """Drop today's still-forming daily bar so RSI reflects the last full session."""
-    if closes is None or not len(closes):
-        return closes
-    last = closes.index[-1]
-    if not hasattr(last, "date"):
-        return closes
-    now = datetime.now(ZoneInfo(MARKET_TZ.get(market, "UTC")))
-    if last.date() == now.date() and (now.hour, now.minute) < MARKET_CLOSE.get(market, (24, 0)):
-        return closes.iloc[:-1]
-    return closes
-
-
 def technicals(closes):
     out = {"rsi": None, "rsi_prev": None, "rsi_prev2": None, "rsi_low": None,
-           "rebound": None, "above_dma200": None}
+           "rebound": None, "above_dma200": None, "bar_date": None, "bar_close": None}
     if closes is None or len(closes) < RSI_PERIOD + 3:
         return out
     s = rsi_series(closes)
     low = min(s[-(REVERSAL_LOOKBACK + 1):])
     out.update(rsi=s[-1], rsi_prev=s[-2], rsi_prev2=s[-3], rsi_low=low, rebound=s[-1] - low)
+    out.update(bar_date=closes.index[-1].date().isoformat(), bar_close=float(closes.iloc[-1]))
     if len(closes) >= DMA_DAYS:
         out["above_dma200"] = bool(float(closes.iloc[-1]) > float(closes.iloc[-DMA_DAYS:].mean()))
     return out
@@ -589,7 +561,7 @@ def run_stocks(items, held):
         time.sleep(SLEEP_BETWEEN_CALLS)
         if not info or not (_num(info.get("currentPrice")) or _num(info.get("regularMarketPrice"))):
             missing.append(item.ticker)
-            tech = technicals(completed_closes(fetch_closes(item.yahoo), item.market))   # RSI report still wants it
+            tech = technicals(fetch_closes(item.yahoo))   # RSI report still wants it
             time.sleep(SLEEP_BETWEEN_CALLS)
             if tech["rsi"] is not None:
                 rsi_only.append({"ticker": item.ticker, "name": item.name, **tech})
@@ -597,7 +569,7 @@ def run_stocks(items, held):
         row = valuation_row(item, info)
         closes = fetch_closes(item.yahoo)
         time.sleep(SLEEP_BETWEEN_CALLS)
-        row.update(technicals(completed_closes(closes, item.market)))
+        row.update(technicals(closes))
         rows.append(row)
         print(f"  {item.ticker:<12} ok  RSI {f(row['rsi'])}")
     if not rows:
@@ -687,7 +659,8 @@ def run_crypto(items, held):
             missing.append(item.ticker)
             continue
         rows.append({"ticker": item.ticker, "name": item.name, "rsi": rsi,
-                     "rsi_prev": series[-2] if len(series) > 1 else None, "price": float(closes.iloc[-1])})
+                     "rsi_prev": series[-2] if len(series) > 1 else None, "price": float(closes.iloc[-1]),
+                     "bar_date": closes.index[-1].date().isoformat(), "bar_close": float(closes.iloc[-1])})
         print(f"  {item.ticker:<12} RSI {rsi:.1f}")
     rows.sort(key=lambda c: c["rsi"])
     lines = [f"\n<b>🪙 Crypto · RSI(14, 1D) below {CRYPTO_RSI_BUY}</b>"]
@@ -709,11 +682,16 @@ def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, gaps):
         arrow = "" if prev is None or pd.isna(prev) else ("↑" if rsi > prev else "↓")
         mark = "🔻" if rsi < lo else ("🔺" if rsi > hi else "")
         tag = " 💼" if r["ticker"] in held else ""
-        return f"• {label(r['ticker'], r['name'])}{tag} · {rsi:.1f}{arrow}{mark}"
+        bar_date = r.get("bar_date")
+        details = f" · {esc(bar_date)} close {f(r.get('bar_close'), 2)}" if bar_date else ""
+        return f"• {label(r['ticker'], r['name'])}{tag} · {rsi:.1f}{arrow}{mark}{details}"
 
     out = [f"📊 <b>RSI(14, 1D) · {MARKET_LABEL[market]}</b>",
            now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET"),
-           "<i>Every stock on your list · last close · lowest first · ↑↓ vs day before</i>"]
+           "<i>Latest available daily candle · lowest first · ↑↓ vs previous daily candle</i>",
+           "<i>Yahoo Finance · Close source · Wilder RSI · dividend adjustment off. "
+           "Today's candle is still forming during trading and RSI can change. "
+           "Prices may be delayed; compare the same candle date, price and time on TradingView.</i>"]
     rows = sorted((r for r in stock_rows if r.get("rsi") is not None and not pd.isna(r["rsi"])),
                   key=lambda r: r["rsi"])
     lo, hi = STOCK_RSI_OVERSOLD, STOCK_RSI_OVERBOUGHT
@@ -743,6 +721,11 @@ def main():
     market, forced = resolve_market(args)
     if market is None:
         return
+    local_now = datetime.now(ZoneInfo(MARKET_TZ[market]))
+    earliest = (9, 45) if market == "US" else (9, 20)
+    if not forced and (local_now.hour, local_now.minute) < earliest:
+        print("Before today's reporting window; leaving the send flag unset.")
+        return
     lists, bought_raw = load_watchlist()
     held = resolve_bought(lists, bought_raw)
     stocks_open = forced or is_trading_day(market)
@@ -764,7 +747,8 @@ def main():
         df, miss, result, rsi_only = run_stocks(lists[market], held[market])
         missing += miss
         if df is not None:
-            stock_rsi = [{"ticker": t, "name": r["name"], "rsi": r.rsi, "rsi_prev": r.rsi_prev}
+            stock_rsi = [{"ticker": t, "name": r["name"], "rsi": r.rsi, "rsi_prev": r.rsi_prev,
+                          "bar_date": r.bar_date, "bar_close": r.bar_close}
                          for t, r in df.iterrows()]
         stock_rsi += rsi_only
         have = {r["ticker"] for r in stock_rsi if r.get("rsi") is not None and not pd.isna(r["rsi"])}
