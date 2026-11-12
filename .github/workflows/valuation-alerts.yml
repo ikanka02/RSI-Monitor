@@ -5,15 +5,13 @@ on:
     # GitHub often starts scheduled runs hours late, so each market has several
     # slots. The first run of the day sends both reports; later ones see the
     # "sent" flag and stop. Cron lines must match CRON_* in valuation_alerts.py.
-    # India, Mon-Fri IST: 02:50, 06:20, 09:20, 12:20
-    - cron: "20 21 * * 0-4"
-    - cron: "50 0 * * 1-5"
+    # India, Mon-Fri IST: 09:20, 12:20 (after open)
     - cron: "50 3 * * 1-5"
     - cron: "50 6 * * 1-5"
-    # US + crypto, Mon-Fri UTC: 09:35, 13:35, 14:35, 17:35 (all "35 ..." = US)
-    - cron: "35 9 * * 1-5"
-    - cron: "35 13 * * 1-5"
-    - cron: "35 14 * * 1-5"
+    # US + crypto: 09:45 ET in either DST season plus backups.
+    # Python skips pre-open attempts without setting the day's send flag.
+    - cron: "45 13 * * 1-5"
+    - cron: "45 14 * * 1-5"
     - cron: "35 17 * * 1-5"
   workflow_dispatch:
     inputs:
@@ -24,7 +22,7 @@ on:
         default: india
 
 concurrency:
-  group: valuation-alerts-${{ inputs.market || (startsWith(github.event.schedule, '35 ') && 'us' || 'india') }}
+  group: valuation-alerts-${{ inputs.market || ((startsWith(github.event.schedule, '45 ') || startsWith(github.event.schedule, '35 ')) && 'us' || 'india') }}
   cancel-in-progress: false
 
 jobs:
@@ -39,7 +37,7 @@ jobs:
           MANUAL: ${{ inputs.market }}
         run: |
           if [ -n "$MANUAL" ]; then M="$MANUAL"
-          elif [ "${SCHEDULE#35 }" != "$SCHEDULE" ]; then M=us
+          elif [[ "$SCHEDULE" == "35 "* || "$SCHEDULE" == "45 "* ]]; then M=us
           else M=india; fi
           if [ "$M" = india ]; then D=$(TZ=Asia/Kolkata date +%F); else D=$(TZ=America/New_York date +%F); fi
           echo "key=sent-$M-$D" >> "$GITHUB_OUTPUT"
@@ -69,6 +67,10 @@ jobs:
       - name: Install dependencies
         if: steps.sent.outputs.cache-hit != 'true'
         run: pip install -U yfinance pandas numpy requests exchange_calendars
+
+      - name: Test daily RSI calculations and candle selection
+        if: steps.sent.outputs.cache-hit != 'true'
+        run: python -m unittest -v test_rsi
 
       - name: Run valuation check
         if: steps.sent.outputs.cache-hit != 'true'
