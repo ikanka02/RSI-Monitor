@@ -1,9 +1,7 @@
 name: US + Crypto RSI Monitor
 
 on:
-  schedule:
-    # 13:30 UTC = 7:00 PM IST, Mon-Fri
-    - cron: "30 13 * * 1-5"
+  # Scheduled sending is handled by valuation-alerts.yml to avoid duplicates.
   workflow_dispatch: {}
 
 jobs:

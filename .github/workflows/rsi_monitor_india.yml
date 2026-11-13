@@ -1,9 +1,7 @@
 name: India RSI Monitor
 
 on:
-  schedule:
-    # 03:45 UTC = 9:15 AM IST, Mon-Fri
-    - cron: "45 3 * * 1-5"
+  # Scheduled sending is handled by valuation-alerts.yml to avoid duplicates.
   workflow_dispatch: {}
 
 jobs:
