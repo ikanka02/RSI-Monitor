@@ -84,6 +84,8 @@ class RSITests(unittest.TestCase):
                                   [row], [], set(), True, [])
         self.assertIn('Nvidia</b> (NVDA) · 26.04', report)
         self.assertIn('🟥', report)
+        self.assertIn('RSI &lt; 30</b>', report)
+        self.assertNotIn('RSI < 30', report)
         for clutter in ('close', '166.19', 'forming', 'Yahoo', 'Neutral', 'None', 'Valuation'):
             self.assertNotIn(clutter, report)
 
@@ -101,6 +103,8 @@ class RSITests(unittest.TestCase):
         for ticker in ('AT30', 'NEUTRAL', 'AT70', 'NOTHELD', 'BAD', 'AT25', 'AT75', 'CNOTHELD'):
             self.assertNotIn(f'<b>{ticker}</b>', report)
         self.assertIn('🟩', report)
+        for threshold in ('&lt; 30', '&lt; 25', '&gt; 70', '&gt; 75'):
+            self.assertIn('RSI ' + threshold, report)
 
     def test_no_matches_means_no_message(self):
         self.assertIsNone(alerts.rsi_report('IN', datetime.now(), [

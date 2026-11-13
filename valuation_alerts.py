@@ -713,7 +713,7 @@ def rsi_report(market, now, stock_rows, crypto_rows, held=None, stocks_open=True
                     and _num(r.get("rsi")) is not None and matches(float(r["rsi"]))]
         matching.sort(key=lambda r: float(r["rsi"]), reverse=reverse)
         if matching:
-            lines = [f"<b>{title}</b>"]
+            lines = [f"<b>{esc(title)}</b>"]
             lines += [f"• {label(r['ticker'], r['name'])} · {r['rsi']:.2f}" for r in matching]
             sections.append("\n".join(lines))
     if not sections:
