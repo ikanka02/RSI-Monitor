@@ -1,43 +1,12 @@
 #!/usr/bin/env python3
-"""
-Cheap Valuations -> Telegram
+"""Compact daily RSI alerts -> Telegram.
 
-India run (NSE open) : Indian stocks
-US run    (NYSE open): US stocks + crypto RSI
-Each run sends two Telegram messages: (1) RSI(14, 1D) of every stock on the
-list, lowest first (plus crypto on the US run; crypto is RSI-only), then
-(2) a short buy / sell summary for stocks built from the rules below.
+Regular watchlist: stocks below 30, cryptos below 25.
+BOUGHT section: stocks above 70, cryptos above 75.
+Uses the latest daily candle, including today's forming candle.
+One compact message per market run; no valuation message or neutral entries.
 
-Rules
-  1. Stocks get a composite valuation score (0 = cheapest, 100 = priciest),
-     ranked against the other stocks of the same market in the watchlist.
-     Metrics: P/E (forward, else TTM), PEG, EV/EBITDA, Price/Sales.
-     -> Long-term stocks (Mega, Precision Engineering, or any category marked
-        [LT]) get their own section, cheapest (lowest score) first. Signals:
-        20%+ below 52-week high, within 10% of 52-week low, RSI below 35,
-        cheap valuation. They are kept out of the swing tiers below.
-     -> High-risk names are tagged (loss-making, high beta, small cap,
-        heavy debt, listed < 1 year) so the position can be kept small.
-     -> Every stock line shows RSI(14) on the latest daily candle, including
-        today's forming candle when Yahoo provides it (like a 1D chart).
-     -> Every section is sorted by valuation score, cheapest (lowest) first.
-     -> Cheap stocks (cheapest third) are tiered by RSI behaviour:
-        🔥 reversal confirmed : RSI dipped below 35 in the last 10 days, is back
-                                at/above 35 and rising; no loss / heavy debt
-        🟠 early reversal     : RSI still at/below 35 but up 2 days in a row and
-                                at least 3 points off its 10-day low; no loss / heavy debt
-        👀 oversold, waiting  : RSI below 35, not turning yet
-        Each tier line shows the 10-day RSI low, the rebound from it, and
-        📈 / 📉 for price above / below its 200-day average.
-  2. Crypto: Wilder RSI-14 on daily candles, RSI report only (marks below
-     CRYPTO_RSI_BUY and above CRYPTO_RSI_SELL).
-  3. Expensive: every stock in the priciest third (score >= HIGH_VAL_MIN_SCORE)
-     is listed under 🔴; 🔺 on a line means it is also overbought.
-
-Usage
-  python valuation_alerts.py                 # market picked from CRON_SCHEDULE env
-  python valuation_alerts.py --market us     # manual run (ignores holiday check)
-  python valuation_alerts.py --market india --dry-run   # print, don't send
+python valuation_alerts.py --market us --dry-run
 """
 import argparse
 import html
@@ -67,10 +36,10 @@ LT_MARKER = "[lt]"            # or put [LT] in any category heading, e.g. "AI CO
 HIGH_VAL_MIN_SCORE = 66.7     # Bought stock flagged at or above this score
 MIN_METRICS = 2               # metrics needed before a stock gets a score
 RSI_PERIOD = 14
-CRYPTO_RSI_BUY = 30
-CRYPTO_RSI_SELL = 70
-STOCK_RSI_OVERSOLD = 35       # stock RSI below this = oversold (old RSI monitor's buy line)
-STOCK_RSI_OVERBOUGHT = 65     # stock RSI above this = overbought
+CRYPTO_RSI_BUY = 25
+CRYPTO_RSI_SELL = 75
+STOCK_RSI_OVERSOLD = 30
+STOCK_RSI_OVERBOUGHT = 70
 TOP_PICKS = 10                # max lines per reversal tier
 REVERSAL_LOOKBACK = 10        # sessions to look back for the RSI low
 EARLY_MIN_REBOUND = 3         # early reversal: RSI at least this far above its low
@@ -118,6 +87,8 @@ class Item:
     market: str                      # "US" | "IN" | "CRYPTO"
     yahoo: str
     categories: list = field(default_factory=list)
+    oversold_watch: bool = True
+    overbought_watch: bool = False
 
     @property
     def is_long_term(self):
@@ -129,6 +100,7 @@ class Item:
 
 
 SECTION_PATTERNS = [
+    ("BOUGHT", re.compile(r"^overbought\b", re.I)),
     ("BOUGHT", re.compile(r"^bought\b", re.I)),
     ("CRYPTO", re.compile(r"^crypto\b", re.I)),
     ("IN", re.compile(r"^india(n)?\b.*watchlist", re.I)),
@@ -170,6 +142,7 @@ def load_watchlist(path=WATCHLIST_FILE):
     lists = {"US": {}, "IN": {}, "CRYPTO": {}}
     bought_raw = []
     section, category = None, None
+    high_market = None
     with open(path, encoding="utf-8") as fh:
         for raw in fh:
             line = raw.strip()
@@ -177,11 +150,25 @@ def load_watchlist(path=WATCHLIST_FILE):
                 continue
             header = next((s for s, rx in SECTION_PATTERNS if rx.match(line)), None)
             if header:
+                # Market subheadings inside OVERBOUGHT/BOUGHT remain in that list.
+                if section == "BOUGHT" and header != "BOUGHT":
+                    high_market = header
+                    category = None
+                    continue
                 section, category = header, None
+                if header == "BOUGHT":
+                    high_market = ("CRYPTO" if re.search(r"crypto", line, re.I) else
+                                   "IN" if re.search(r"india", line, re.I) else
+                                   "US" if re.search(r"stocks?|\bus\b", line, re.I) else None)
                 continue
             if section is None:
                 continue
             if line.endswith(":"):
+                if section == "BOUGHT":
+                    if re.match(r"^stocks?\b", line, re.I):
+                        high_market = "US"
+                    elif re.match(r"^india", line, re.I):
+                        high_market = "IN"
                 category = line.rstrip(":").strip()
                 continue
             parsed = parse_item(line)
@@ -190,7 +177,7 @@ def load_watchlist(path=WATCHLIST_FILE):
                 continue
             ticker, name = parsed
             if section == "BOUGHT":
-                bought_raw.append((ticker, name))
+                bought_raw.append((ticker, name, high_market))
                 continue
             book = lists[section]
             if ticker in book:
@@ -200,7 +187,21 @@ def load_watchlist(path=WATCHLIST_FILE):
                 book[ticker] = Item(ticker, name, section,
                                     yahoo_symbol(ticker, section),
                                     [category] if category else [])
-    return lists, bought_raw
+    # Resolve mixed end-of-file OVERBOUGHT lists using the regular watchlist.
+    # Explicit subheadings and Yahoo suffixes also allow new symbols.
+    selected = []
+    for ticker, name, hint in bought_raw:
+        canonical = ticker[:-4] if ticker.endswith("-USD") else ticker
+        market = hint or next((m for m in lists if ticker in lists[m] or canonical in lists[m]), None)
+        market = market or ("CRYPTO" if ticker.endswith("-USD") else
+                            "IN" if ticker.endswith((".NS", ".BO")) else "US")
+        key = canonical if market == "CRYPTO" else ticker
+        if key not in lists[market]:
+            lists[market][key] = Item(key, name, market, yahoo_symbol(key, market),
+                                      oversold_watch=False)
+        lists[market][key].overbought_watch = True
+        selected.append((key, name))
+    return lists, selected
 
 
 def resolve_bought(lists, bought_raw):
@@ -675,122 +676,90 @@ def run_crypto(items, held):
     return rows, missing, lines, sell
 
 
-def rsi_report(market, now, stock_rows, crypto_rows, held, stocks_open, gaps):
-    """Daily RSI(14, 1D) of every stock on the list (plus crypto on the US run), lowest first."""
-    def line(r, lo, hi):
-        rsi, prev = r["rsi"], r.get("rsi_prev")
-        arrow = "" if prev is None or pd.isna(prev) else ("↑" if rsi > prev else "↓")
-        mark = "🔻" if rsi < lo else ("🔺" if rsi > hi else "")
-        tag = " 💼" if r["ticker"] in held else ""
-        bar_date = r.get("bar_date")
-        details = f" · {esc(bar_date)} close {f(r.get('bar_close'), 2)}" if bar_date else ""
-        return f"• {label(r['ticker'], r['name'])}{tag} · {rsi:.1f}{arrow}{mark}{details}"
-
-    out = [f"📊 <b>RSI(14, 1D) · {MARKET_LABEL[market]}</b>",
-           now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET"),
-           "<i>Latest available daily candle · lowest first · ↑↓ vs previous daily candle</i>",
-           "<i>Yahoo Finance · Close source · Wilder RSI · dividend adjustment off. "
-           "Today's candle is still forming during trading and RSI can change. "
-           "Prices may be delayed; compare the same candle date, price and time on TradingView.</i>"]
-    rows = sorted((r for r in stock_rows if r.get("rsi") is not None and not pd.isna(r["rsi"])),
-                  key=lambda r: r["rsi"])
-    lo, hi = STOCK_RSI_OVERSOLD, STOCK_RSI_OVERBOUGHT
-    if stocks_open:
-        for title, test in ((f"🔻 Oversold · below {lo}", lambda v: v < lo),
-                            (f"⚪ Neutral · {lo}–{hi}", lambda v: lo <= v <= hi),
-                            (f"🔺 Overbought · above {hi}", lambda v: v > hi)):
-            part = [r for r in rows if test(r["rsi"])]
-            out.append(f"\n<b>{title}</b> ({len(part)})")
-            out += [line(r, lo, hi) for r in part] or ["None"]
-    else:
-        out.append("\n<i>US market holiday – stocks skipped</i>")
-    if crypto_rows:
-        out.append(f"\n<b>🪙 Crypto</b> <i>· buy watch below {CRYPTO_RSI_BUY} · sell watch above {CRYPTO_RSI_SELL}</i>")
-        out += [line(c, CRYPTO_RSI_BUY, CRYPTO_RSI_SELL) for c in sorted(crypto_rows, key=lambda c: c["rsi"])]
-    if gaps:
-        out.append(f"\n❔ No RSI data: {esc(', '.join(sorted(set(gaps))))}")
-    return "\n".join(out)
+def collect_rsi(items):
+    """Fetch only daily closes; valuation/fundamental data is not needed."""
+    rows, missing = [], []
+    for item in items.values():
+        try:
+            closes = fetch_closes(item.yahoo)
+            series = rsi_series(closes) if closes is not None else []
+            if not series or not np.isfinite(series[-1]):
+                missing.append(item.ticker)
+                continue
+            rows.append({"ticker": item.ticker, "name": item.name, "rsi": series[-1],
+                         "oversold_watch": item.oversold_watch,
+                         "overbought_watch": item.overbought_watch})
+            print(f"  {item.ticker:<12} RSI {series[-1]:.2f} · {closes.index[-1]}")
+        except Exception as exc:
+            missing.append(item.ticker)
+            print(f"  ! {item.ticker}: {type(exc).__name__}: {exc}")
+        finally:
+            time.sleep(SLEEP_BETWEEN_CALLS)
+    return rows, missing
 
 
-def main():
+def rsi_report(market, now, stock_rows, crypto_rows, held=None, stocks_open=True, gaps=None):
+    """Only matching names and RSI; return None when no thresholds are crossed."""
+    stocks = stock_rows if stocks_open else []
+    groups = (
+        ("🟥 Oversold stocks · RSI < 30", stocks, "oversold_watch", lambda r: r < STOCK_RSI_OVERSOLD, False),
+        ("🟥 Oversold crypto · RSI < 25", crypto_rows, "oversold_watch", lambda r: r < CRYPTO_RSI_BUY, False),
+        ("🟩 Overbought stocks · RSI > 70", stocks, "overbought_watch", lambda r: r > STOCK_RSI_OVERBOUGHT, True),
+        ("🟩 Overbought crypto · RSI > 75", crypto_rows, "overbought_watch", lambda r: r > CRYPTO_RSI_SELL, True),
+    )
+    sections = []
+    for title, rows, membership, matches, reverse in groups:
+        matching = [r for r in rows if r.get(membership, membership == "oversold_watch")
+                    and _num(r.get("rsi")) is not None and matches(float(r["rsi"]))]
+        matching.sort(key=lambda r: float(r["rsi"]), reverse=reverse)
+        if matching:
+            lines = [f"<b>{title}</b>"]
+            lines += [f"• {label(r['ticker'], r['name'])} · {r['rsi']:.2f}" for r in matching]
+            sections.append("\n".join(lines))
+    if not sections:
+        return None
+    market_name = "India" if market == "IN" else "US + Crypto"
+    zone = "IST" if market == "IN" else "ET"
+    header = f"<b>RSI(14, 1D) · {market_name}</b>\n{now:%d %b, %H:%M} {zone}"
+    return header + "\n\n" + "\n\n".join(sections)
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", choices=["india", "us"])
     ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
-
+    args = ap.parse_args(argv)
     market, forced = resolve_market(args)
     if market is None:
         return
-    local_now = datetime.now(ZoneInfo(MARKET_TZ[market]))
+    now = datetime.now(ZoneInfo(MARKET_TZ[market]))
     earliest = (9, 45) if market == "US" else (9, 20)
-    if not forced and (local_now.hour, local_now.minute) < earliest:
+    if not forced and (now.hour, now.minute) < earliest:
         print("Before today's reporting window; leaving the send flag unset.")
         return
-    lists, bought_raw = load_watchlist()
-    held = resolve_bought(lists, bought_raw)
     stocks_open = forced or is_trading_day(market)
-    if market == "IN" and not stocks_open:
-        print("NSE holiday – no message.")
-        return
-    if not stocks_open and datetime.now(ZoneInfo(MARKET_TZ[market])).weekday() >= 5:
-        print("Weekend – no message.")             # a late Friday run that slipped past midnight
+    if (market == "IN" and not stocks_open) or (not stocks_open and now.weekday() >= 5):
+        print("Non-trading day; no message.")
         return
 
-    now = datetime.now(ZoneInfo(MARKET_TZ[market]))
-    stamp = now.strftime("%a %d %b %Y, %H:%M ") + ("IST" if market == "IN" else "ET")
-    msg = [f"📉 <b>Cheap Valuations · Buy / Sell · {MARKET_LABEL[market]}</b>", stamp,
-           f"<i>Score 0 = cheapest, 100 = priciest vs your {'India' if market == 'IN' else 'US'} list · RSI(14, 1D)</i>"]
-    missing, df, crypto_rows, stock_rsi, rsi_gaps = [], None, [], [], []
-
-    if stocks_open:
-        print(f"Scoring {len(lists[market])} {market} stocks...")
-        df, miss, result, rsi_only = run_stocks(lists[market], held[market])
-        missing += miss
-        if df is not None:
-            stock_rsi = [{"ticker": t, "name": r["name"], "rsi": r.rsi, "rsi_prev": r.rsi_prev,
-                          "bar_date": r.bar_date, "bar_close": r.bar_close}
-                         for t, r in df.iterrows()]
-        stock_rsi += rsi_only
-        have = {r["ticker"] for r in stock_rsi if r.get("rsi") is not None and not pd.isna(r["rsi"])}
-        rsi_gaps += [t for t in lists[market] if t not in have]
-        if result:
-            msg += result[0]
-
-    if market == "US":                       # crypto: RSI only, in report 1
-        print(f"Checking {len(lists['CRYPTO'])} cryptos...")
-        crypto_rows, miss, _, _ = run_crypto(lists["CRYPTO"], held["CRYPTO"])
-        rsi_gaps += miss
-
-    if df is not None:
-        msg.append(f"\n<i>🔥 RSI dipped below {STOCK_RSI_OVERSOLD} in the last {REVERSAL_LOOKBACK} days, now back above and rising"
-                   f" · 🟠 still below {STOCK_RSI_OVERSOLD} but up 2 days, {EARLY_MIN_REBOUND}+ off the low"
-                   f" · 📈/📉 price above/below its 200-day average (📉 → smaller size)"
-                   + (f" · ⭐ ↘️ {LT_DRAWDOWN_PCT:.0f}%+ off 52W high, 📉 within {NEAR_52W_LOW_PCT:.0f}% of 52W low,"
-                      f" 🔻 RSI below {STOCK_RSI_OVERSOLD}, ✅ cheap" if df["long_term"].astype(bool).any() else "")
-                   + f" · 🔴 with 🔺 = expensive and RSI above {STOCK_RSI_OVERBOUGHT} → strongest sell</i>")
-    if any("⚠️" in line for line in msg):
-        msg.append("<i>⚠️ High risk = loss-making, beta 2+, small cap, debt over 2x equity "
-                   "or listed under 1 year → keep the position small</i>")
+    lists, _ = load_watchlist()
+    stock_rows, stock_missing = collect_rsi(lists[market]) if stocks_open else ([], [])
+    crypto_rows, crypto_missing = collect_rsi(lists["CRYPTO"]) if market == "US" else ([], [])
+    missing = stock_missing + crypto_missing
     if missing:
-        msg.append(f"\n❔ No/partial data: {esc(', '.join(sorted(set(missing))))}")
-
-    write_step_summary(market, df, crypto_rows)
-    held_all = held[market] | (held["CRYPTO"] if market == "US" else set())
-    report = rsi_report(market, now, stock_rsi, crypto_rows, held_all, stocks_open, rsi_gaps)
-    silent = quiet_now()
-    rsi_error = None
-    try:                                     # report 1: RSI of every stock; never blocks report 2
-        send_telegram(report, dry_run=args.dry_run, silent=silent)
-    except SystemExit as exc:
-        rsi_error = exc
-    if stocks_open:                          # report 2: buy / sell summary (stocks only)
-        send_telegram("\n".join(msg), dry_run=args.dry_run, silent=silent)
-    if rsi_error:
-        raise rsi_error
+        print("No RSI data: " + ", ".join(sorted(set(missing))), file=sys.stderr)
+    report = rsi_report(market, now, stock_rows, crypto_rows, stocks_open=stocks_open)
+    if report:
+        send_telegram(report, dry_run=args.dry_run, silent=quiet_now())
+    elif missing:
+        # Let a backup attempt retry instead of recording a false 'no matches'.
+        sys.exit("No matching data and some symbols failed; leaving the send flag unset.")
+    else:
+        print("No RSI thresholds crossed; no Telegram message.")
     flag = os.getenv("SENT_FLAG")
-    if flag and not args.dry_run:            # tells the workflow today's report went out
-        with open(flag, "w") as fh:
-            fh.write(stamp + "\n")
+    if flag and not args.dry_run:
+        with open(flag, "w", encoding="utf-8") as fh:
+            fh.write(now.isoformat() + "\n")
 
 
 if __name__ == "__main__":

@@ -1,67 +1,61 @@
 # RSI Monitor
 
-A Python-based stock monitoring application that automatically tracks RSI (Relative Strength Index) for a configurable watchlist and generates alerts when predefined thresholds are reached.
+Daily Telegram RSI alerts for US and India stocks and USD cryptos.
+Edit valuation_watchlist.txt to choose the symbols.
 
-## Features
+## Compact report
 
-- Monitor multiple stocks
-- Configurable RSI thresholds
-- Daily automated scans
-- Telegram notifications
-- Easy-to-update watchlist
-- Logging and error handling
+| List | Stocks | Crypto |
+|---|---|---|
+| Regular watchlist (oversold, red square) | RSI strictly below 30 | RSI strictly below 25 |
+| BOUGHT (overbought, green square) | RSI strictly above 70 | RSI strictly above 75 |
 
-## Tech Stack
+The heading BOUGHT stays unchanged. Entries in BOUGHT are resolved against the
+regular US, India, and crypto lists, so NVDA, TITAN, XLM, and SOL go to the
+correct market. A symbol listed in both places is checked for the applicable
+threshold in each list. A new symbol listed only in BOUGHT is checked only for
+overbought conditions.
 
-- Python
-- Pandas
-- yfinance (or your market data source)
-- TA-Lib / pandas-ta
-- Telegram Bot API
+For new crypto symbols not already in the regular watchlist, use a Yahoo suffix
+(for example ADA-USD - Cardano) or a CRYPTO [USD] : subheading under BOUGHT.
+For new Indian stocks use .NS/.BO or an INDIA STOCK WATCHLIST : subheading.
+New unsuffixed stocks default to the US. OVERBOUGHT is also accepted as an alias;
+there is no need to rename BOUGHT.
 
-## Project Structure
+Only nonempty matching sections are sent, sorted lowest first for oversold and
+highest first for overbought. Each line contains a name, symbol, and RSI. There
+are no neutral rows, prices, candle details, valuation summaries, portfolio tags,
+or explanatory paragraphs. No message is sent when nothing qualifies. Data
+failures are logged in GitHub Actions instead of Telegram. Normal Telegram text
+messages do not support custom backgrounds; red and green square markers are used.
 
-...
+## Calculation and timing
 
-## Daily RSI and TradingView
+RSI length 14, timeframe 1D, source Close, Wilder RMA initialized with an SMA of
+the first 14 price changes. Both entrypoints share this calculation. Two years
+of history are requested. Yahoo Close is split-adjusted; auto_adjust=False avoids
+dividend adjustment. Extended-hours bars are excluded.
 
-Both scripts use RSI length **14**, timeframe **1D**, source **Close**, and
-Wilder's RMA with a 14-change SMA seed. Two years of history are requested to
-reduce initialization differences. Yahoo's `Close` prices are split-adjusted;
-`auto_adjust=False` avoids also adjusting for dividends. Compare against a
-standard TradingView 1D chart with dividend adjustment turned off.
+The latest available daily candle is included even when still forming. Compare
+the same candle, price, time, and dividend adjustment setting on TradingView.
+Yahoo may be delayed. This corrected the November 11, 2026 NVDA mismatch:
+previous-day RSI was about 23.95 versus 31.41 on the current candle at verification.
 
-The valuation report now **includes the latest available daily candle**, even
-while today's session is in progress. Previously it explicitly discarded today's
-candle: on 11 November 2026, NVIDIA's completed-day RSI was about **23.95**, while
-the current-day RSI was about **31.41** at the time of verification. These refer
-to different candles; the old valuation-report RSI formula itself was correct.
-The older `rsi_monitor.py` also now uses the correct SMA seed and handles
-yfinance's single-ticker MultiIndex download format.
+Cheap Valuations Alert is the sole scheduled sender (workflow name retained for
+continuity). First attempts are after 09:20 IST for India and 09:45 New York time
+for the US, with backup slots and daylight-saving handling. The old India and
+US/Crypto workflows are manual-only to prevent duplicate scheduled messages.
+Each market is processed once per local day. Explicit manual runs can send
+another snapshot. GitHub schedules can run late.
 
-Each stock/crypto line in the valuation RSI report includes the candle date and
-its closing/latest price, so stale or previous-session data is visible. A 1D
-timeframe does not mean the candle is complete: today's RSI changes with price.
-Yahoo and TradingView may have different quote delays and feeds, so compare the
-same symbol, candle date, price, adjustment setting, and observation time.
-The yellow RSI moving-average line on TradingView is a separate indicator.
-
-Scheduled valuation reports first attempt at **09:20 IST** for India and
-**09:45 New York time** for the US, with later backup slots. Pre-open scheduled
-attempts leave the sent flag unset; the two US UTC slots handle daylight saving.
-GitHub schedules can run late. The first successful report still sends only once
-per local day; a later live chart will naturally have a different current RSI.
-Manual runs remain available via Actions → Cheap Valuations Alert → Run workflow.
-
-Run the offline regression checks with:
+## Preview and tests
 
 ```sh
+pip install -r requirements.txt
 python -m unittest -v test_rsi
-```
-
-These checks also run before a valuation-report job. No Telegram messages are
-sent by the tests. For a manual preview without sending:
-
-```sh
 python valuation_alerts.py --market us --dry-run
 ```
+
+Tests and dry runs do not send Telegram messages. Configure TELEGRAM_BOT_TOKEN
+and TELEGRAM_CHAT_ID as repository secrets. For manual operation use Actions ->
+Cheap Valuations Alert -> Run workflow, then choose the market.

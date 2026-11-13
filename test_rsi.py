@@ -1,5 +1,7 @@
 """Run offline: python -m unittest -v test_rsi"""
 import unittest
+import tempfile
+from pathlib import Path
 from datetime import datetime
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -75,13 +77,89 @@ class RSITests(unittest.TestCase):
         with patch.object(legacy.yf, 'download', return_value=pd.DataFrame({'Close': close})):
             self.assertEqual(legacy.fetch_rsi_for_batch(['NVDA']), {'NVDA': 62.88})
 
-    def test_report_explains_candle_and_price(self):
-        row = {'ticker': 'NVDA', 'name': 'Nvidia', **alerts.technicals(self.closes())}
+    def test_report_is_compact(self):
+        row = {'ticker': 'NVDA', 'name': 'Nvidia', 'rsi': 26.04,
+               'bar_date': '2026-11-11', 'bar_close': 166.19}
         report = alerts.rsi_report('US', datetime(2026, 11, 11, 12, tzinfo=ZoneInfo('America/New_York')),
                                   [row], [], set(), True, [])
-        self.assertIn('2026-11-11 close 46.21', report)
-        self.assertIn('still forming', report)
-        self.assertNotIn('last close', report)
+        self.assertIn('Nvidia</b> (NVDA) · 26.04', report)
+        self.assertIn('🟥', report)
+        for clutter in ('close', '166.19', 'forming', 'Yahoo', 'Neutral', 'None', 'Valuation'):
+            self.assertNotIn(clutter, report)
+
+    def test_strict_thresholds_and_bought_membership(self):
+        def row(ticker, rsi, bought=False):
+            return dict(ticker=ticker, name=ticker, rsi=rsi, overbought_watch=bought)
+        stocks = [row('LOW', 29.99), row('AT30', 30), row('NEUTRAL', 60),
+                  row('AT70', 70, True), row('HELD', 70.01, True), row('NOTHELD', 99),
+                  row('BAD', float('nan'))]
+        crypto = [row('CLOW', 24.99), row('AT25', 25), row('AT75', 75, True),
+                  row('CHELD', 75.01, True), row('CNOTHELD', 99)]
+        report = alerts.rsi_report('US', datetime.now(), stocks, crypto)
+        for ticker in ('LOW', 'HELD', 'CLOW', 'CHELD'):
+            self.assertIn(f'<b>{ticker}</b>', report)
+        for ticker in ('AT30', 'NEUTRAL', 'AT70', 'NOTHELD', 'BAD', 'AT25', 'AT75', 'CNOTHELD'):
+            self.assertNotIn(f'<b>{ticker}</b>', report)
+        self.assertIn('🟩', report)
+
+    def test_no_matches_means_no_message(self):
+        self.assertIsNone(alerts.rsi_report('IN', datetime.now(), [
+            dict(ticker='TEST', name='Test', rsi=50)], []))
+        self.assertIsNone(alerts.rsi_report('US', datetime.now(), [], []))
+
+    def test_bought_parser_preserves_markets_and_scan_membership(self):
+        fixture = '''US STOCK WATCHLIST :
+NVDA - Nvidia
+INDIA STOCK WATCHLIST :
+TITAN
+CRYPTO [USD] :
+SOL - Solana
+BOUGHT :
+NVDA - Nvidia
+TITAN
+SOL - Solana
+XRP-USD - XRP
+NEW - New stock
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'watchlist.txt'
+            path.write_text(fixture, encoding='utf-8')
+            lists, bought = alerts.load_watchlist(path)
+        self.assertEqual(set(lists['US']), {'NVDA', 'NEW'})
+        self.assertEqual(set(lists['IN']), {'TITAN'})
+        self.assertEqual(set(lists['CRYPTO']), {'SOL', 'XRP'})
+        for market, ticker in [('US', 'NVDA'), ('IN', 'TITAN'), ('CRYPTO', 'SOL')]:
+            self.assertTrue(lists[market][ticker].overbought_watch)
+            self.assertTrue(lists[market][ticker].oversold_watch)
+        self.assertFalse(lists['US']['NEW'].oversold_watch)
+        self.assertTrue(lists['US']['NEW'].overbought_watch)
+        self.assertEqual(lists['CRYPTO']['XRP'].yahoo, 'XRP-USD')
+        self.assertEqual(len(bought), 5)
+
+    def test_latest_candle_collection_needs_no_fundamentals(self):
+        item = alerts.Item('NVDA', 'Nvidia', 'US', 'NVDA', overbought_watch=True)
+        with patch.object(alerts, 'fetch_closes', return_value=self.closes()), \
+             patch.object(alerts, 'fetch_info') as info, patch.object(alerts.time, 'sleep'):
+            rows, missing = alerts.collect_rsi({'NVDA': item})
+        self.assertEqual(missing, [])
+        self.assertAlmostEqual(rows[0]['rsi'], 62.880718, places=5)
+        self.assertTrue(rows[0]['overbought_watch'])
+        info.assert_not_called()
+
+    def test_main_sends_only_one_compact_message(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flag = Path(folder) / 'sent.flag'
+            with patch.object(alerts, 'load_watchlist', return_value=({'US': {}, 'CRYPTO': {}}, [])), \
+                 patch.object(alerts, 'collect_rsi', side_effect=[([
+                     dict(ticker='NVDA', name='Nvidia', rsi=26.0)], []), ([], [])]), \
+                 patch.object(alerts, 'send_telegram') as send, \
+                 patch.object(alerts, 'run_stocks') as valuation, \
+                 patch.dict('os.environ', {'SENT_FLAG': str(flag)}):
+                alerts.main(['--market', 'us'])
+            send.assert_called_once()
+            self.assertIn('Nvidia', send.call_args.args[0])
+            valuation.assert_not_called()
+            self.assertTrue(flag.exists())
 
     def test_preopen_does_not_fetch_or_send(self):
         with patch('sys.argv', ['valuation_alerts.py']), \
@@ -93,6 +171,34 @@ class RSITests(unittest.TestCase):
             alerts.main()
             load.assert_not_called()
             send.assert_not_called()
+
+    def test_empty_run_and_failed_data_do_not_send(self):
+        for failures in ([], ['NVDA']):
+            with tempfile.TemporaryDirectory() as folder:
+                flag = Path(folder) / 'sent.flag'
+                with patch.object(alerts, 'load_watchlist', return_value=({'IN': {}}, [])), \
+                     patch.object(alerts, 'collect_rsi', return_value=([], failures)), \
+                     patch.object(alerts, 'send_telegram') as send, \
+                     patch.dict('os.environ', {'SENT_FLAG': str(flag)}):
+                    if failures:
+                        with self.assertRaises(SystemExit):
+                            alerts.main(['--market', 'india'])
+                    else:
+                        alerts.main(['--market', 'india'])
+                    send.assert_not_called()
+                self.assertEqual(flag.exists(), not bool(failures))
+
+    def test_dry_run_does_not_set_sent_flag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flag = Path(folder) / 'sent.flag'
+            with patch.object(alerts, 'load_watchlist', return_value=({'IN': {}}, [])), \
+                 patch.object(alerts, 'collect_rsi', return_value=([
+                     dict(ticker='TEST', name='Test', rsi=20)], [])), \
+                 patch.object(alerts, 'send_telegram') as send, \
+                 patch.dict('os.environ', {'SENT_FLAG': str(flag)}):
+                alerts.main(['--market', 'india', '--dry-run'])
+                self.assertTrue(send.call_args.kwargs['dry_run'])
+                self.assertFalse(flag.exists())
 
 
 if __name__ == '__main__':

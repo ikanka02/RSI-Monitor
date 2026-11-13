@@ -192,31 +192,9 @@ def build_message(rsi_values: dict[str, float], holdings: set[str], market: str 
 
 
 def main():
-    market = os.environ.get("MARKET", "all").strip().lower()  # "india", "us_crypto", or "all"
-
-    watchlist = filter_by_market(load_tickers(TICKERS_FILE), market)
-    holdings = filter_by_market(load_tickers(HOLDINGS_FILE), market)
-    holdings_set = set(holdings)
-
-    # Union, de-duplicated, preserving order (holdings first so they're not skipped)
-    all_tickers = list(dict.fromkeys(holdings + watchlist))
-    print(f"Market filter: {market}")
-    print(f"Loaded {len(watchlist)} watchlist tickers and {len(holdings)} holdings "
-          f"({len(all_tickers)} unique total).")
-
-    rsi_values = get_all_rsi(all_tickers)
-    print(f"Computed RSI for {len(rsi_values)} tickers.")
-
-    failed = set(all_tickers) - set(rsi_values.keys())
-    if failed:
-        print(f"Failed/skipped tickers: {sorted(failed)}", file=sys.stderr)
-
-    message = build_message(rsi_values, holdings_set, market)
-    if message is None:
-        print("No sell signals on holdings, no buy signals on watchlist - not sending a message.")
-    else:
-        send_telegram_message(message)
-    print("Done.")
+    from valuation_alerts import main as compact_main
+    market = "india" if os.environ.get("MARKET") == "india" else "us"
+    compact_main(["--market", market, *sys.argv[1:]])
 
 
 if __name__ == "__main__":
