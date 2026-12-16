@@ -5,16 +5,17 @@ Edit valuation_watchlist.txt to choose the symbols.
 
 ## Compact report
 
-| List | Stocks | Crypto |
+| Alert | US and India stocks (all listed stocks) | Crypto |
 |---|---|---|
-| Regular watchlist (oversold, red square) | RSI strictly below 30 | RSI strictly below 25 |
-| BOUGHT (overbought, green square) | RSI strictly above 70 | RSI strictly above 75 |
+| Oversold (red square) | RSI strictly below 30 | Regular watchlist: RSI strictly below 25 |
+| Overbought (green square) | RSI strictly above 70 | BOUGHT: RSI strictly above 75 |
 
-The heading BOUGHT stays unchanged. Entries in BOUGHT are resolved against the
-regular US, India, and crypto lists, so NVDA, TITAN, XLM, and SOL go to the
-correct market. A symbol listed in both places is checked for the applicable
-threshold in each list. A new symbol listed only in BOUGHT is checked only for
-overbought conditions.
+All stocks in the regular watchlist or BOUGHT list are checked for both stock
+thresholds, regardless of whether they are held. The heading BOUGHT stays
+unchanged. Entries in BOUGHT are resolved against the regular US, India, and
+crypto lists, so NVDA, TITAN, XLM, and SOL go to the correct market.
+Crypto membership rules are unchanged: a coin only in BOUGHT is checked only
+for overbought conditions.
 
 For new crypto symbols not already in the regular watchlist, use a Yahoo suffix
 (for example ADA-USD - Cardano) or a CRYPTO [USD] : subheading under BOUGHT.

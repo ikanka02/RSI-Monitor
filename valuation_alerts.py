@@ -702,14 +702,14 @@ def rsi_report(market, now, stock_rows, crypto_rows, held=None, stocks_open=True
     """Only matching names and RSI; return None when no thresholds are crossed."""
     stocks = stock_rows if stocks_open else []
     groups = (
-        ("🟥 Oversold stocks · RSI < 30", stocks, "oversold_watch", lambda r: r < STOCK_RSI_OVERSOLD, False),
+        ("🟥 Oversold stocks · RSI < 30", stocks, None, lambda r: r < STOCK_RSI_OVERSOLD, False),
         ("🟥 Oversold crypto · RSI < 25", crypto_rows, "oversold_watch", lambda r: r < CRYPTO_RSI_BUY, False),
-        ("🟩 Overbought stocks · RSI > 70", stocks, "overbought_watch", lambda r: r > STOCK_RSI_OVERBOUGHT, True),
+        ("🟩 Overbought stocks · RSI > 70", stocks, None, lambda r: r > STOCK_RSI_OVERBOUGHT, True),
         ("🟩 Overbought crypto · RSI > 75", crypto_rows, "overbought_watch", lambda r: r > CRYPTO_RSI_SELL, True),
     )
     sections = []
     for title, rows, membership, matches, reverse in groups:
-        matching = [r for r in rows if r.get(membership, membership == "oversold_watch")
+        matching = [r for r in rows if (membership is None or r.get(membership, membership == "oversold_watch"))
                     and _num(r.get("rsi")) is not None and matches(float(r["rsi"]))]
         matching.sort(key=lambda r: float(r["rsi"]), reverse=reverse)
         if matching:

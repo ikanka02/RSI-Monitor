@@ -89,22 +89,38 @@ class RSITests(unittest.TestCase):
         for clutter in ('close', '166.19', 'forming', 'Yahoo', 'Neutral', 'None', 'Valuation'):
             self.assertNotIn(clutter, report)
 
-    def test_strict_thresholds_and_bought_membership(self):
+    def test_strict_stock_thresholds_and_crypto_bought_membership(self):
         def row(ticker, rsi, bought=False):
             return dict(ticker=ticker, name=ticker, rsi=rsi, overbought_watch=bought)
         stocks = [row('LOW', 29.99), row('AT30', 30), row('NEUTRAL', 60),
                   row('AT70', 70, True), row('HELD', 70.01, True), row('NOTHELD', 99),
-                  row('BAD', float('nan'))]
+                  row('BOUGHTLOW', 20, True), dict(ticker='ONLYBOUGHTLOW', name='ONLYBOUGHTLOW', rsi=15,
+                      oversold_watch=False, overbought_watch=True), row('BAD', float('nan'))]
         crypto = [row('CLOW', 24.99), row('AT25', 25), row('AT75', 75, True),
                   row('CHELD', 75.01, True), row('CNOTHELD', 99)]
         report = alerts.rsi_report('US', datetime.now(), stocks, crypto)
-        for ticker in ('LOW', 'HELD', 'CLOW', 'CHELD'):
+        for ticker in ('LOW', 'HELD', 'NOTHELD', 'BOUGHTLOW', 'ONLYBOUGHTLOW', 'CLOW', 'CHELD'):
             self.assertIn(f'<b>{ticker}</b>', report)
-        for ticker in ('AT30', 'NEUTRAL', 'AT70', 'NOTHELD', 'BAD', 'AT25', 'AT75', 'CNOTHELD'):
+        for ticker in ('AT30', 'NEUTRAL', 'AT70', 'BAD', 'AT25', 'AT75', 'CNOTHELD'):
             self.assertNotIn(f'<b>{ticker}</b>', report)
         self.assertIn('🟩', report)
         for threshold in ('&lt; 30', '&lt; 25', '&gt; 70', '&gt; 75'):
             self.assertIn('RSI ' + threshold, report)
+
+    def test_both_stock_markets_include_all_extreme_rsi(self):
+        stocks = [
+            dict(ticker='LOW', name='Low', rsi=29.99, oversold_watch=False),
+            dict(ticker='HIGH', name='High', rsi=70.01, overbought_watch=False),
+            dict(ticker='AT30', name='At30', rsi=30),
+            dict(ticker='AT70', name='At70', rsi=70),
+        ]
+        for market in ('IN', 'US'):
+            with self.subTest(market=market):
+                report = alerts.rsi_report(market, datetime.now(), stocks, [])
+                self.assertIn('(LOW) · 29.99', report)
+                self.assertIn('(HIGH) · 70.01', report)
+                self.assertNotIn('(AT30)', report)
+                self.assertNotIn('(AT70)', report)
 
     def test_no_matches_means_no_message(self):
         self.assertIsNone(alerts.rsi_report('IN', datetime.now(), [
