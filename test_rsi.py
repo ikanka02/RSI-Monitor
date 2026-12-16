@@ -122,6 +122,60 @@ class RSITests(unittest.TestCase):
                 self.assertNotIn('(AT30)', report)
                 self.assertNotIn('(AT70)', report)
 
+    def test_stock_grades_in_both_market_reports(self):
+        stocks = [
+            dict(ticker='LOW', name='Low', rsi=29.0, grade='A+'),
+            dict(ticker='HIGH', name='High', rsi=71.0, grade='B'),
+            dict(ticker='ETF', name='ETF', rsi=72.0),
+            dict(ticker='RISKY', name='Risky', rsi=25.0, grade='C'),
+            dict(ticker='NEUTRAL', name='Neutral', rsi=50.0, grade='A'),
+        ]
+        crypto = [dict(ticker='COIN', name='Coin', rsi=20.0, grade='A')]
+        for market in ('IN', 'US'):
+            with self.subTest(market=market):
+                report = alerts.rsi_report(market, datetime.now(), stocks,
+                                           crypto if market == 'US' else [])
+                self.assertIn('(LOW) · 29.00 · <b>[A+]</b>', report)
+                self.assertIn('(HIGH) · 71.00 · <b>[B]</b>', report)
+                self.assertIn('(RISKY) · 25.00 · <b>[C]</b>', report)
+                self.assertIn('<b>ETF</b> · 72.00', report)
+                self.assertNotIn('72.00 ·', report)
+                self.assertNotIn('NEUTRAL', report)
+                self.assertNotIn('[A]', report)
+                if market == 'US':
+                    self.assertIn('(COIN) · 20.00', report)
+                    self.assertNotIn('20.00 ·', report)
+
+    def test_grades_are_parsed_without_changing_symbols_or_names(self):
+        fixture = """US STOCK WATCHLIST :
+NVDA - Nvidia [A+]
+QBTS - D-Wave Quantum [C]
+NVDA - Nvidia [A+]
+INDIA STOCK WATCHLIST :
+TITAN [A+]
+ARE&M - Amara Raja [A]
+GOLDIETF - Gold ETF
+CRYPTO [USD] :
+SOL - Solana
+BOUGHT :
+NVDA - Nvidia
+NEW - New stock [B]
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'watchlist.txt'
+            path.write_text(fixture, encoding='utf-8')
+            lists, _ = alerts.load_watchlist(path)
+        self.assertEqual(lists['US']['NVDA'].grade, 'A+')
+        self.assertEqual(lists['US']['NVDA'].name, 'Nvidia')
+        self.assertEqual(lists['US']['QBTS'].grade, 'C')
+        self.assertEqual(lists['US']['QBTS'].name, 'D-Wave Quantum')
+        self.assertEqual(lists['IN']['TITAN'].grade, 'A+')
+        self.assertEqual(lists['IN']['ARE&M'].grade, 'A')
+        self.assertEqual(lists['IN']['ARE&M'].yahoo, 'ARE&M.NS')
+        self.assertEqual(lists['US']['NEW'].grade, 'B')
+        self.assertIsNone(lists['IN']['GOLDIETF'].grade)
+        self.assertIsNone(lists['CRYPTO']['SOL'].grade)
+
     def test_no_matches_means_no_message(self):
         self.assertIsNone(alerts.rsi_report('IN', datetime.now(), [
             dict(ticker='TEST', name='Test', rsi=50)], []))
@@ -157,13 +211,14 @@ NEW - New stock
         self.assertEqual(len(bought), 5)
 
     def test_latest_candle_collection_needs_no_fundamentals(self):
-        item = alerts.Item('NVDA', 'Nvidia', 'US', 'NVDA', overbought_watch=True)
+        item = alerts.Item('NVDA', 'Nvidia', 'US', 'NVDA', overbought_watch=True, grade='A+')
         with patch.object(alerts, 'fetch_closes', return_value=self.closes()), \
              patch.object(alerts, 'fetch_info') as info, patch.object(alerts.time, 'sleep'):
             rows, missing = alerts.collect_rsi({'NVDA': item})
         self.assertEqual(missing, [])
         self.assertAlmostEqual(rows[0]['rsi'], 62.880718, places=5)
         self.assertTrue(rows[0]['overbought_watch'])
+        self.assertEqual(rows[0]['grade'], 'A+')
         info.assert_not_called()
 
     def test_main_sends_only_one_compact_message(self):

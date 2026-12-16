@@ -1,5 +1,8 @@
 # Valuation Alerts watchlist
-# Format: TICKER - Name   (one per line, under a category heading)
+# Format: TICKER - Name [A+]   (one per line, under a category heading)
+# Optional stock grades: A+ (exceptional), A (established), B (moderate risk), C (high risk).
+# Grades are manually assigned business-quality ratings, not live valuation or RSI signals.
+# Crypto and commodity ETFs are left ungraded.
 # Indian tickers = NSE symbols (".NS" is added automatically).
 # Lines starting with # are ignored.
 
@@ -7,199 +10,199 @@ US STOCK WATCHLIST :
 =========================
 Mega :
 -------------
-GOOGL - Alphabet
-TSLA - Tesla
-SPCX - SpaceX
-ASML - ASML Holding
-META - Meta Platforms
-MSFT - Microsoft
-AMZN - Amazon
-NVDA - Nvidia
-TSM - Taiwan Semiconductor
-AAPL - Apple
+GOOGL - Alphabet [A+]
+TSLA - Tesla [B]
+SPCX - SpaceX [B]
+ASML - ASML Holding [A+]
+META - Meta Platforms [A+]
+MSFT - Microsoft [A+]
+AMZN - Amazon [A+]
+NVDA - Nvidia [A+]
+TSM - Taiwan Semiconductor [A]
+AAPL - Apple [A+]
 
 AI CHIPS / SEMICONDUCTORS :
 ----------------------------
-AMD - Advanced Micro Devices
-MU - Micron Technology
+AMD - Advanced Micro Devices [A]
+MU - Micron Technology [A]
 
 AI DATA CENTER / CONNECTIVITY :
 --------------------------------
-CRDO - Credo Technology
-ALAB - Astera Labs
-STRL - Sterling Infrastructure
+CRDO - Credo Technology [B]
+ALAB - Astera Labs [B]
+STRL - Sterling Infrastructure [A]
 
 AI COOLING :
 -------------
-VRT - Vertiv
-MOD - Modine Manufacturing
-ETN - Eaton
+VRT - Vertiv [A]
+MOD - Modine Manufacturing [B]
+ETN - Eaton [A+]
 
 AI POWER / GRID :
 ------------------
-GEV - GE Vernova
-ETN - Eaton
+GEV - GE Vernova [A]
+ETN - Eaton [A+]
 
 Drones :
 --------
-AVAV - AeroVironment
-KTOS - Kratos
-ONDS - Ondas
-RCAT - Red Cat
+AVAV - AeroVironment [A]
+KTOS - Kratos [A]
+ONDS - Ondas [C]
+RCAT - Red Cat [C]
 
 ROBOTICS :
 --------------------
-ISRG - Intuitive Surgical
-SYM - Symbotic
-TER - Teradyne
-KTOS - Kratos Defense
+ISRG - Intuitive Surgical [A+]
+SYM - Symbotic [B]
+TER - Teradyne [A]
+KTOS - Kratos Defense [A]
 
 HEALTHCARE / BIOTECH :
 -----------------------
-VRTX - Vertex Pharmaceuticals
-ISRG - Intuitive Surgical
-LLY - Eli Lilly
-HIMS - Hims & Hers Health
-BFLY - Butterfly Network
-NAUT - Nautilus
+VRTX - Vertex Pharmaceuticals [A]
+ISRG - Intuitive Surgical [A+]
+LLY - Eli Lilly [A]
+HIMS - Hims & Hers Health [B]
+BFLY - Butterfly Network [C]
+NAUT - Nautilus [C]
 
 GENE EDITING :
 -------------
-CRSP - CRISPR Therapeutics
-BEAM - Beam Therapeutics
+CRSP - CRISPR Therapeutics [C]
+BEAM - Beam Therapeutics [C]
 
 Quantum :
 --------
-IONQ - IonQ
-QNT - Quantinuum
-QBTS - D-Wave Quantum
+IONQ - IonQ [C]
+QNT - Quantinuum [C]
+QBTS - D-Wave Quantum [C]
 
 Precision Engineering :
 ------------------------
-CRS – Carpenter Technology
-CW – Curtiss-Wright
-HWM – Howmet Aerospace
+CRS – Carpenter Technology [A]
+CW – Curtiss-Wright [A]
+HWM – Howmet Aerospace [A]
 
 Near-monopoly [LT] :
 --------------------
-V - Visa
-MA - Mastercard
-ISRG - Intuitive Surgical
-KLAC - KLA Corporation
-MCO - Moody's
-PLTR - Palantir
+V - Visa [A+]
+MA - Mastercard [A+]
+ISRG - Intuitive Surgical [A+]
+KLAC - KLA Corporation [A+]
+MCO - Moody's [A+]
+PLTR - Palantir [A]
 
 ENTERTAINMENT / OTHER :
 ------------------------
-DUOL - Duolingo
-UMG.AS - Universal Music Group (Amsterdam)
-WMG - Warner Music Group
-SONY - Sony Group
-SPOT - Spotify
+DUOL - Duolingo [A]
+UMG.AS - Universal Music Group (Amsterdam) [A]
+WMG - Warner Music Group [A]
+SONY - Sony Group [A]
+SPOT - Spotify [A]
 
 
 INDIA STOCK WATCHLIST :
 =========================
 
 DATA CENTER :
-TECHNOE - Techno Electric & Engineering
-ANANTRAJ - Anant Raj
-NETWEB - Netweb Technologies
-E2E - E2E Networks
+TECHNOE - Techno Electric & Engineering [A]
+ANANTRAJ - Anant Raj [B]
+NETWEB - Netweb Technologies [B]
+E2E - E2E Networks [B]
 
 DC COOLING :
-BLUESTARCO - Blue Star
-KRN - KRN Heat Exchanger
-VOLTAS - Voltas
-AEROFLEX - Aeroflex Industries
+BLUESTARCO - Blue Star [A]
+KRN - KRN Heat Exchanger [B]
+VOLTAS - Voltas [A]
+AEROFLEX - Aeroflex Industries [B]
 
 DEFENCE :
-BEL - Bharat Electronics
-DATAPATTNS - Data Patterns
-ZENTEC - Zen Technologies
-HAL - Hindustan Aeronautics
-BDL - Bharat Dynamics
-NIBE - NIBE Ltd
+BEL - Bharat Electronics [A+]
+DATAPATTNS - Data Patterns [A]
+ZENTEC - Zen Technologies [B]
+HAL - Hindustan Aeronautics [A]
+BDL - Bharat Dynamics [A]
+NIBE - NIBE Ltd [C]
 
 HEALTHCARE - HOSPITALS / DIAGNOSTICS :
-MAXHEALTH - Max Healthcare
-APOLLOHOSP - Apollo Hospitals
-NH - Narayana Hrudayalaya
-LALPATHLAB - Dr Lal PathLabs
-RAINBOW - Rainbow Childrens Hospital
+MAXHEALTH - Max Healthcare [A]
+APOLLOHOSP - Apollo Hospitals [A]
+NH - Narayana Hrudayalaya [A]
+LALPATHLAB - Dr Lal PathLabs [A]
+RAINBOW - Rainbow Childrens Hospital [A]
 
 HEALTHCARE - TECH / SERVICES :
-INDGN - Indegene
-IKS - Inventurus Knowledge Solutions
-SAGILITY - Sagility India
-JSLL - Jeena Sikho Lifecare Ltd
+INDGN - Indegene [B]
+IKS - Inventurus Knowledge Solutions [B]
+SAGILITY - Sagility India [B]
+JSLL - Jeena Sikho Lifecare Ltd [C]
 
 PHARMA :
-DIVISLAB - Divi's Laboratories
-SUNPHARMA - Sun Pharma
-DRREDDY - Dr Reddy's
-ZYDUSLIFE - Zydus Lifesciences
-SAILIFE - Sai Life Sciences
-SUDEEPPHRM - Sudeep Pharma
-CIPLA - Cipla
-NATCOPHARM - Natco Pharma
+DIVISLAB - Divi's Laboratories [A+]
+SUNPHARMA - Sun Pharma [A+]
+DRREDDY - Dr Reddy's [A+]
+ZYDUSLIFE - Zydus Lifesciences [A]
+SAILIFE - Sai Life Sciences [A]
+SUDEEPPHRM - Sudeep Pharma [B]
+CIPLA - Cipla [A+]
+NATCOPHARM - Natco Pharma [B]
 
 POWER GENERATION :
-ADANIPOWER - Adani Power
-NTPC - NTPC
-TATAPOWER - Tata Power
+ADANIPOWER - Adani Power [B]
+NTPC - NTPC [A]
+TATAPOWER - Tata Power [A]
 
 BATTERY STORAGE / ENERGY TRANSITION :
-WAAREEENER - Waaree Energies
-POWERINDIA - Hitachi Energy India
-ARE&M - Amara Raja Energy & Mobility
-ADANIGREEN - Adani Green Energy
-GRAVITA - Gravita India
+WAAREEENER - Waaree Energies [B]
+POWERINDIA - Hitachi Energy India [A]
+ARE&M - Amara Raja Energy & Mobility [A]
+ADANIGREEN - Adani Green Energy [C]
+GRAVITA - Gravita India [B]
 
 WATER :
-WABAG - VA Tech Wabag
-IONEXCHANG - Ion Exchange
+WABAG - VA Tech Wabag [B]
+IONEXCHANG - Ion Exchange [A]
 
 AI / IT :
-PERSISTENT - Persistent Systems
-AFFLE - Affle 3i
-RATEGAIN - RateGain Travel Tech
-CARTRADE - CarTrade Tech
-TATAELXSI - Tata Elxsi
-HAPPSTMNDS - Happiest Minds
+PERSISTENT - Persistent Systems [A+]
+AFFLE - Affle 3i [B]
+RATEGAIN - RateGain Travel Tech [B]
+CARTRADE - CarTrade Tech [B]
+TATAELXSI - Tata Elxsi [A]
+HAPPSTMNDS - Happiest Minds [B]
 
 INDUSTRIALS / AUTO :
-GRWRHITECH - Garware Hi-Tech Films
-INOXINDIA - INOX India
-CARBORUNIV - Carborundum Universal
-INDOMIM - Indo-MIM
-SUNDRMFAST - Sundram Fasteners
-MOTHERSON - Samvardhana Motherson
-MINDACORP - Minda Corporation
-AZAD - Azad Engineering
-WELCORP - Welspun Corp
-3MINDIA - 3M India
+GRWRHITECH - Garware Hi-Tech Films [B]
+INOXINDIA - INOX India [B]
+CARBORUNIV - Carborundum Universal [A]
+INDOMIM - Indo-MIM [B]
+SUNDRMFAST - Sundram Fasteners [A]
+MOTHERSON - Samvardhana Motherson [A]
+MINDACORP - Minda Corporation [B]
+AZAD - Azad Engineering [B]
+WELCORP - Welspun Corp [B]
+3MINDIA - 3M India [A]
 
 FINANCIALS :
-NAM-INDIA - Nippon Life India AMC
-JIOFIN - Jio Financial Services
+NAM-INDIA - Nippon Life India AMC [A]
+JIOFIN - Jio Financial Services [B]
 
 SPECIALTY CHEMICALS :
-DEEPAKNTR - Deepak Nitrite
-VINATIORGA - Vinati Organics
+DEEPAKNTR - Deepak Nitrite [B]
+VINATIORGA - Vinati Organics [A]
 
 OTHER :
-TIPSMUSIC - Tips Music
+TIPSMUSIC - Tips Music [B]
 GOLDIETF - Gold ETF
 SILVERIETF - Silver ETF
 
 ALCOHOL/PREMIUM :
-TITAN
-RADICO — Radico Khaitan
-MCDOWELL-N — United Spirits
-UBL — United Breweries
-SULA — Sula Vineyards
-TI - Tilak Industries
+TITAN [A+]
+RADICO — Radico Khaitan [A]
+MCDOWELL-N — United Spirits [A]
+UBL — United Breweries [A]
+SULA — Sula Vineyards [B]
+TI - Tilak Industries [B]
 
 CRYPTO [USD] :
 ===========

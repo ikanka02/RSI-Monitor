@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compact daily RSI alerts -> Telegram.
 
-Regular watchlist: stocks below 30, cryptos below 25.
-BOUGHT section: stocks above 70, cryptos above 75.
+All listed stocks: RSI below 30 or above 70, with optional quality grade.
+Crypto: regular watchlist below 25; BOUGHT above 75.
 Uses the latest daily candle, including today's forming candle.
 One compact message per market run; no valuation message or neutral entries.
 
@@ -89,6 +89,7 @@ class Item:
     categories: list = field(default_factory=list)
     oversold_watch: bool = True
     overbought_watch: bool = False
+    grade: str | None = None
 
     @property
     def is_long_term(self):
@@ -109,6 +110,7 @@ SECTION_PATTERNS = [
 SEP_RE = re.compile(r"\s+[-–—]\s+")
 TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9&.\-=]{0,19}$")
 RULE_RE = re.compile(r"^[-=_\s]+$")
+GRADE_RE = re.compile(r"\s+\[(A\+|A|B|C)\]$")
 
 
 def yahoo_symbol(ticker, market):
@@ -171,26 +173,32 @@ def load_watchlist(path=WATCHLIST_FILE):
                         high_market = "IN"
                 category = line.rstrip(":").strip()
                 continue
+            grade_match = GRADE_RE.search(line) if section != "CRYPTO" else None
+            grade = grade_match.group(1) if grade_match else None
+            if grade_match:
+                line = line[:grade_match.start()].rstrip()
             parsed = parse_item(line)
             if not parsed:
                 print(f"  ! Could not read line, skipped: {line!r}")
                 continue
             ticker, name = parsed
             if section == "BOUGHT":
-                bought_raw.append((ticker, name, high_market))
+                bought_raw.append((ticker, name, high_market, grade))
                 continue
             book = lists[section]
             if ticker in book:
                 if category and category not in book[ticker].categories:
                     book[ticker].categories.append(category)
+                if book[ticker].grade is None:
+                    book[ticker].grade = grade
             else:
                 book[ticker] = Item(ticker, name, section,
                                     yahoo_symbol(ticker, section),
-                                    [category] if category else [])
+                                    [category] if category else [], grade=grade)
     # Resolve mixed end-of-file OVERBOUGHT lists using the regular watchlist.
     # Explicit subheadings and Yahoo suffixes also allow new symbols.
     selected = []
-    for ticker, name, hint in bought_raw:
+    for ticker, name, hint, grade in bought_raw:
         canonical = ticker[:-4] if ticker.endswith("-USD") else ticker
         market = hint or next((m for m in lists if ticker in lists[m] or canonical in lists[m]), None)
         market = market or ("CRYPTO" if ticker.endswith("-USD") else
@@ -199,6 +207,8 @@ def load_watchlist(path=WATCHLIST_FILE):
         if key not in lists[market]:
             lists[market][key] = Item(key, name, market, yahoo_symbol(key, market),
                                       oversold_watch=False)
+        if market != "CRYPTO" and lists[market][key].grade is None:
+            lists[market][key].grade = grade
         lists[market][key].overbought_watch = True
         selected.append((key, name))
     return lists, selected
@@ -688,7 +698,8 @@ def collect_rsi(items):
                 continue
             rows.append({"ticker": item.ticker, "name": item.name, "rsi": series[-1],
                          "oversold_watch": item.oversold_watch,
-                         "overbought_watch": item.overbought_watch})
+                         "overbought_watch": item.overbought_watch,
+                         "grade": item.grade})
             print(f"  {item.ticker:<12} RSI {series[-1]:.2f} · {closes.index[-1]}")
         except Exception as exc:
             missing.append(item.ticker)
@@ -699,7 +710,7 @@ def collect_rsi(items):
 
 
 def rsi_report(market, now, stock_rows, crypto_rows, held=None, stocks_open=True, gaps=None):
-    """Only matching names and RSI; return None when no thresholds are crossed."""
+    """Only matching names, RSI and stock grades; return None when no matches."""
     stocks = stock_rows if stocks_open else []
     groups = (
         ("🟥 Oversold stocks · RSI < 30", stocks, None, lambda r: r < STOCK_RSI_OVERSOLD, False),
@@ -714,7 +725,10 @@ def rsi_report(market, now, stock_rows, crypto_rows, held=None, stocks_open=True
         matching.sort(key=lambda r: float(r["rsi"]), reverse=reverse)
         if matching:
             lines = [f"<b>{esc(title)}</b>"]
-            lines += [f"• {label(r['ticker'], r['name'])} · {r['rsi']:.2f}" for r in matching]
+            for r in matching:
+                grade = r.get("grade") if membership is None else None
+                suffix = f" · <b>[{grade}]</b>" if grade in ("A+", "A", "B", "C") else ""
+                lines.append(f"• {label(r['ticker'], r['name'])} · {r['rsi']:.2f}{suffix}")
             sections.append("\n".join(lines))
     if not sections:
         return None

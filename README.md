@@ -24,11 +24,29 @@ New unsuffixed stocks default to the US. OVERBOUGHT is also accepted as an alias
 there is no need to rename BOUGHT.
 
 Only nonempty matching sections are sent, sorted lowest first for oversold and
-highest first for overbought. Each line contains a name, symbol, and RSI. There
+highest first for overbought. Each line contains a name, symbol, RSI and the
+stock's grade when assigned, for example `Microsoft (MSFT) · 27.69 · [A+]`. There
 are no neutral rows, prices, candle details, valuation summaries, portfolio tags,
 or explanatory paragraphs. No message is sent when nothing qualifies. Data
 failures are logged in GitHub Actions instead of Telegram. Normal Telegram text
 messages do not support custom backgrounds; red and green square markers are used.
+
+## Stock quality grades
+
+The watchlist contains manually assigned grades for 49 US/international and
+68 Indian companies. Edit the optional suffix in `valuation_watchlist.txt`,
+for example `QBTS - D-Wave Quantum [C]`, to revise a grade.
+
+| Grade | Business-quality assessment |
+|---|---|
+| A+ | Exceptional quality |
+| A | Established business |
+| B | Moderate risk |
+| C | High risk |
+
+Grades are a qualitative snapshot, not a live valuation or buy/sell signal;
+they do not affect RSI calculations, thresholds, or sorting. Gold/silver ETFs,
+crypto and any new symbol without an assigned grade display RSI only.
 
 ## Calculation and timing
 
